@@ -41,7 +41,7 @@ Real-photo coverage outside Schlage SC1 is still limited; 13 catalog types are c
 ## Run locally
 
 ```bash
-gh release download v1.0.0 --pattern '*.onnx' --dir web/public/models
+gh release download v1.1.0 --pattern '*.onnx' --dir web/public/models
 cd web
 npm install
 npm run dev
