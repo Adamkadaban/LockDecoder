@@ -57,7 +57,21 @@ def head_polygon(f: Family, style, rng: random.Random):
     cy = H / 2
     neck_len = rng.uniform(2.0, 3.5)
     neck = box(-neck_len - 4.0, -rng.uniform(0.3, 1.0), 0.0, H + rng.uniform(0.8, 1.6))
-    if style == "schlage":
+    if style == "american":
+        # American Lock padlock keys: a neck flush with the blade back and about 1.28 blade heights
+        # tall runs up to about 11 mm (long-neck keys for shrouded padlocks) before it steps down to
+        # the blade at the shoulder, where the cuts are measured from; then a trapezoid bow with a slot.
+        neck_len = rng.uniform(1.5, 11.0)
+        neck_h = H * rng.uniform(1.22, 1.32)
+        neck = box(-neck_len - 1.0, 0.0, 0.0, neck_h)
+        lb, w_near, w_far = rng.uniform(17, 22), rng.uniform(15, 19), rng.uniform(24, 28)
+        cy = neck_h / 2 + rng.uniform(-0.5, 0.5)
+        x_near, x_far = -neck_len, -neck_len - lb
+        shape = Polygon([(x_near, cy - w_near / 2), (x_far + 2.5, cy - w_far / 2), (x_far, cy - w_far / 2 + 2.5),
+                         (x_far, cy + w_far / 2 - 2.5), (x_far + 2.5, cy + w_far / 2), (x_near, cy + w_near / 2)])
+        shape = shape.buffer(-1.0, join_style=1).buffer(1.0, join_style=1)
+        hole = (x_far + rng.uniform(4.0, 5.5), cy)
+    elif style == "schlage":
         w = rng.uniform(20, 23)
         x0 = -neck_len - rng.uniform(14, 17)
         body = box(x0, cy - w / 2, -neck_len, cy + w / 2).buffer(1.0, join_style=1)
@@ -112,6 +126,10 @@ def key_outline(f: Family, bitting, rng: random.Random, head_style=None, wear=0.
     if head_style == "schlage":
         hx, hy = hole_c
         hole_poly = Polygon([(hx + 2.2, hy - 3.2), (hx - 2.2, hy - 1.6), (hx - 2.2, hy + 1.6), (hx + 2.2, hy + 3.2)]).buffer(0.5, join_style=1)
+    elif head_style == "american":  # a wide slot across the bow
+        hx, hy = hole_c
+        hw, hl = rng.uniform(6.5, 8.5), rng.uniform(1.8, 2.6)
+        hole_poly = box(hx - hl, hy - hw, hx + hl, hy + hw).buffer(0.6, join_style=1)
     else:
         hole_poly = Point(*hole_c).buffer(hole_r, 48)
     outline = outline.difference(hole_poly)

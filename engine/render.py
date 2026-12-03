@@ -51,6 +51,9 @@ TILT_AXIS = os.environ.get("TILT_AXIS", "")
 HANDHELD = os.environ.get("HANDHELD") == "1"
 # PLATED: fraction of keys with a dark coating (black nickel, paint) and bright milled grooves and cuts.
 PLATED = float(os.environ.get("PLATED", 0.0))
+# AMERICAN=p: American Lock keys get the American bow and wide neck (short or long) with probability p.
+# Off by default so earlier recipes render the same scenes.
+AMERICAN = float(os.environ.get("AMERICAN", 0.0))
 LENS = os.environ.get("LENS", "")  # e.g. "22,30": phone main camera range (35 mm equivalent)
 
 
@@ -530,6 +533,8 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
     head_style = None
     if fam.name != "RANDOM" and rng.random() < 0.5:
         head_style = "schlage" if fam.name.startswith("SC") else "kwikset"
+    if fam.name in ("AM", "AM5") and random.Random(seed * 37 + 11).random() < AMERICAN:  # own stream
+        head_style = "american"
     plated = random.Random(seed * 31 + 7).random() < PLATED  # own stream: other draws unchanged
     key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
     flipped = rng.random() < 0.5
