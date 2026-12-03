@@ -9,9 +9,11 @@ belong to their creators; they are kept locally to measure accuracy and are not 
 - `dev`: keys in the first 23 images, used to diagnose failures.
 - `test`: keys first seen afterwards, scored once with the frozen decoder.
 
-American Lock 1100 five-pin keys (`AM5`) are not in the catalog yet.
+American Lock 1100 five-pin keys are catalog type `AM5`.
 
 Correction (December 2): the two Bill Graydon slide crops `papers/SC1_87527_src02.png` and
 `SC1_52864_src02.png` had been saved under each other's names. Slide 11 shows the deep first cut on the
 key captioned 87527; the files were swapped back. Results before this date score both photos against
 the wrong bitting.
+
+Note (December 3): the test split was looked at while choosing the decoder's blade-top grid, the American Lock blade height and locator v6c (RESEARCH.md section 23), so it is no longer an untouched test.

@@ -1003,3 +1003,96 @@ Measured on the phones themselves over adb (`web/scripts/phone.mjs`), live site 
   the GPU) runs on the baseline compiler only. Allowing the optimizer for this site restores the
   speed; the app cannot change it.
 
+
+## 23. Cut gauges on every real miss, American Lock and locator v6c (December 3)
+
+Every real web photo (22 development, 34 test, 5 unsupported) was drawn with `train/truth_fit.py`:
+the photo with the four landmarks, then the straightened crop with the labelled and decoded outlines
+on the cut gauge, then the traced edge. Each miss was put down to the label, the spec, the edge or
+the search.
+
+### Labels and specs
+- Labels: no new errors. Most codes are stamped on the bow and legible in the photo; the slide swap
+  of section 21 was checked again against the slide.
+- Specs: every type agrees with Deviant Ollam's charts and *Key Bitting Specifications* in spacing,
+  first cut, depths and MACS. Known small disagreements remain: Yale depth step .019 in (KBS) or
+  .015 in (the catalog, from Deviant Ollam), American MACS 4 (KBS) or 5, and cutter flat widths for
+  Weiser, Sargent and Arrow. LW4 is KBS Lockwood class 1004.
+
+### Real blanks are taller
+`train/spec_fit.py` rescales one type's blank (blade height and every length measured in blade
+heights) and refits the labelled bitting at each scale:
+
+- Schlage fits best at 1.00.
+- Kwikset fits best about 3% taller: 10 of 14 photos exact with the type given at 1.03, 6 of 14 at
+  1.00.
+- American Lock fits best 6 to 9% taller.
+
+Root depths are measured from the bottom of the blade, so a taller uncut top changes only the
+blade height the crop is normalised to. The top grid of section 21 (`TOPS` 1.0, 1.04, 1.08) models
+exactly this. It now runs only in the final search, not the coarse one (`DP_TOPS_COARSE = False`,
+`dp.ts` `coarse`): two more held-out web photos exact, none lost on KeyNet, BSides or renders, at
+about 1.5 times the matching time instead of 3. It is on by default in Python and the browser.
+
+For American Lock the evidence is stronger, so the catalog blade height is now .300 in (was .283
+and .284), with the root depths unchanged. Re-run in a scratch copy, .300 beat .284 and .310 on the
+American test photos: from 0 to as many as 6 of 14 exact with the type given, depending on the locator.
+
+### The American neck
+American Lock 1100 keys have a long neck between the bow and the shoulder that the cuts are
+measured from. The locator put the shoulder at the bow; the labelled codes fit when the shoulder is
+about 0.9 blade heights further along. The decoder's shoulder-step detector cannot see the neck step
+when it is blurred, so the locator has to learn it. `engine/geometry.py` now has an American head
+(trapezoid bow, slot hole, neck 1.5 to 11 mm flush with the blade back), enabled by `AMERICAN`.
+`v5_american` (1,500 renders) and `dev_american300` (200 held-out renders) use it.
+
+### Decoder options that did not help
+- Allowing the shoulder further from the crop start (`SHOULDER_MAX_X` 1.8): no change.
+- Fitting the blade back with RANSAC: one photo lost.
+- Clamping the far-face tilt offset: 5 to 8 renders lost.
+
+None of them was kept.
+
+### Locator v6c
+- Locator v6 and v6b (v5 fine-tuned with `v5_american` among the render sets) find the American
+  neck, but KeyNet fell from 98.6% to 96 to 97%: on reverse-side Schlage photos the shoulder moved
+  9 to 15 px, putting every cut one step deep.
+- Adding real landmarks fixed it. `train/pseudo_locator.py` runs the shipped pipeline on the KeyNet
+  fine-tune split and keeps the landmarks of the 267 of 270 photos it decodes exactly
+  (`loc_pseudo`). Locator v6c is v5 trained 3,000 steps at 6e-5 on the earlier render sets,
+  `v5_american` and `loc_pseudo` listed six times.
+- Reader s2 (s1 fine-tuned with `v5_american`) helps only with the new locators.
+
+With the .300 blade and the top grid, exact with the type given:
+
+| Locator, reader | KeyNet (368) | `dev_american300` (200) | Web photos (56) |
+|---|---:|---:|---:|
+| v5, s1 | 98.6% | 94.0% | 24 |
+| **v6c, s1** | 98.6% | 97.0% | 26 |
+| v6c, s2 | 98.9% | 99.0% | 23 |
+
+v6c with s1 ships. Against v5 on the web photos it gains KW1_42626_src05b, AM5_43367, AM5_57678_2,
+SC1_87527 and M1_1130_f2 (now located), and loses SC1_67355_f1 and both SC4_427571 frames (Schlage
+development photos, one step deep). Held-out test: 35.3% automatic and 52.9% with the type given
+(was 20.6% and 26.5%), American Lock 28.6% given (was 0%). The `dev_tilt` American renders were made
+with the old .284 blank and no longer fit the catalog; they are not a valid American test.
+
+On the held-out render benchmarks the other 17 types are unchanged: clear 98.6% automatic and 99.6%
+with the type given (was 98.6% and 99.7%), handheld 97.0% and 99.1% (97.0% and 99.0%), tilted 84.1%
+and 91.5% (84.6% and 91.8%). Their American Lock 6-pin renders also use the old blank.
+
+### Stamped codes for more types
+The browser checked a stamped code only against the best-fitting type. It now also tries the next
+three types with the same number of cuts (`STAMP_CHECKS`, `web/src/lib/client.ts`), still accepting
+a code only if it fits the traced edge. AM5_45833, read badly before, is now exact at high confidence
+from its stamp, as is AM5_37675_f2. The browser decoder agrees with Python on 59 of 60 cases (the
+other is a low-confidence wrong type in both).
+
+### Caveats
+- The held-out web test photos were looked at while choosing the top grid, the American blade height
+  and the locator. They are now a development set too; a new test set of keys in hand is needed for
+  an unbiased number.
+- American Lock keys are still usually given the wrong type automatically. Most red-background
+  American photos have a second key touching the tip, and the edge traced past the tip is wrong.
+  AM5_37675_f1 reads 38786 at high confidence.
+- Tweezers or a thumb over the blade back still break the crop.

@@ -45,3 +45,10 @@ Four designs were compared: a purely classical edge pipeline, end-to-end image-t
 - **Stamped-code OCR:** Optional on-device PP-OCRv4 (`stamp_det.onnx`, `stamp_rec.onnx`) reads digits stamped on the head and accepts a code only when it is valid for the key type and fits the traced edge within tolerance (145 of 146 accepted stamps exact on KeyNet).
 - **Two-side agreement:** Adding a second, different photo of the other face keeps the better-fitting side and promotes matching reads to high confidence (173 of 184 KeyNet keys agree, 100% exact).
 - **Browser performance:** Ported the inner DP loop to WebAssembly SIMD (`web/wasm/dpcore.c`), scheduled full searches first across up to 6 workers, reused coarse grids instead of recomputing them, precompiled WebGPU shaders, and added `coi-serviceworker` for multi-threaded WASM on GitHub Pages. On mobile, total decode time dropped from ~89 s to ~24 s (with WASM SIMD cutting the matching step from 66 s to 7 s).
+
+## Real-photo audit and American Lock
+
+- **Cut gauges on every miss:** `train/truth_fit.py` draws each real photo's landmarks and the straightened crop with the labelled and decoded outlines on the cut gauge. The labels held up, and every catalog type agrees with Deviant Ollam's charts and *Key Bitting Specifications*.
+- **Taller blanks:** fitting labelled photos at different blank scales (`train/spec_fit.py`) showed real Kwikset blanks about 3% taller than the catalog and American Lock 6 to 9% taller. The final search now also tries blade tops 4% and 8% higher, and the American blade height is .300 in.
+- **American neck:** American Lock 1100 keys have a long neck before the shoulder the cuts are measured from. Renders now include it, and **locator v6c**, trained on them plus 267 real KeyNet landmark labels so Schlage keys did not regress, finds it. KeyNet stays at 98.6%; the held-out web test went from 26.5% to 52.9% with the type given, though those photos guided these choices.
+- **Stamps:** the browser checks a stamped code against four candidate types instead of one, which fixes American Lock keys whose cuts alone were misread.

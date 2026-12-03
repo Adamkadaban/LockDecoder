@@ -26,15 +26,18 @@ Automotive double-sided and laser/track keys are not supported.
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `locator v5` + `reader s1` models. Full per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `locator v6c` + `reader s1` models. Full per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Automatic | Type given |
 |---|---:|---:|---:|
-| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 98.4% | 98.4% |
-| Held-out clear renders (18 types, unseen lighting) | 1,786 | 98.7% | 99.7% |
-| Held-out handheld renders (18 types, up to 15° tilt) | 1,789 | 97.2% | 99.0% |
-| Held-out tilted renders (18 types, 0–30° tilt) | 1,800 | 84.7% | 91.8% |
-| Public web photos, held-out test (`data/real_web`) | 34 | 20.6% | 26.5% |
+| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 98.6% | 98.6% |
+| Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.6% | 99.6% |
+| Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 97.0% | 99.1% |
+| Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.1% | 91.5% |
+| American Lock renders (5- and 6-pin, long necks) | 200 | 97.0% | 97.0% |
+| Public web photos, test split (`data/real_web`) | 34 | 35.3% | 52.9% |
+
+The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos were also used to choose this release's decoder and catalog changes, so they overstate accuracy on new photos ([RESEARCH.md section 23](RESEARCH.md)).
 
 Real-photo coverage outside Schlage SC1 is still limited; 13 catalog types are currently evaluated on synthetic renders only.
 

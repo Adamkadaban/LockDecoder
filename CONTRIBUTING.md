@@ -61,19 +61,19 @@ Check that projected outlines align with the rendered key face, exposures are no
 
 See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 
-- **Never tune on held-out test sets.** Use `data/synth/dev_*`, `data/keynet` (`val`), and `data/real_web` (`split == "dev"`) for development. Keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) and `data/real_web` (`split == "test"`) strictly for final scoring.
+- **Never tune on held-out test sets.** Use `data/synth/dev_*`, `data/keynet` (`val`), and `data/real_web` (`split == "dev"`) for development. Keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) and `data/real_web` (`split == "test"`) strictly for final scoring. (The `real_web` test split was used to choose the December 3 changes, RESEARCH.md section 23, so new real photos are needed for an untouched test.)
 - **Avoid cyclic sampling bugs.** Benchmarks rendered with `FAMILY_CYCLE=1` cycle across all families in order; never take a stride that shares a factor with the family count (e.g. `1/6` of 18 only hits 3 families). Score the full set or use a balanced per-family sample.
 - **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet and `real_web` before promoting a checkpoint:
   ```bash
   cd train
-  LD_LOCATOR=../runs/locator_v5/last.pt LD_READER=../runs/reader_s1/last.pt \
+  LD_LOCATOR=../runs/locator_v6c/last.pt LD_READER=../runs/reader_s1/last.pt \
     ./eval_all.sh my_tag keynet realdev
   ../.venv/bin/python family_report.py ../runs/analysis/my_tag/keynet --rowcache
   ```
 - **Exporting ONNX for the browser:**
   ```bash
   cd train
-  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v5/last.pt --reader ../runs/reader_v8/last.pt --fp16
+  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v6c/last.pt --reader ../runs/reader_s1/last.pt --fp16
   ```
   `--fp16` stores weights in fp16 while keeping fp32 arithmetic (full fp16 arithmetic on WebGPU drifts enough to flip borderline cuts).
 
