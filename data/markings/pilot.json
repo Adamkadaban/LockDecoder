@@ -1,0 +1,42 @@
+{
+  "sources": {
+    "keynet": {
+      "credit": "Alexander Ke, Lydia Chan, To Chin Yu. KeyNet v1.0.0, CC BY 4.0.",
+      "url": "https://zenodo.org/records/7749369",
+      "reference_size": [512, 512],
+      "background": [10, 10, 110, 40]
+    },
+    "kw1": {
+      "credit": "WillisMoon, Kwikset KW1 key head variations, CC BY 4.0.",
+      "url": "https://commons.wikimedia.org/wiki/File:Kwikset_KW1_key_head_variations.jpg",
+      "original": "https://upload.wikimedia.org/wikipedia/commons/7/7c/Kwikset_KW1_key_head_variations.jpg",
+      "file": "kw1.jpg",
+      "sha256": "52b127bd43b5004906529d39b5438f9517a2ccdd886aeedadea664f15863e287",
+      "reference_size": [340, 255],
+      "background": [312, 236, 335, 248]
+    },
+    "everest": {
+      "credit": "Cantaloupe2, Schlage Everest C123 key blanks, CC BY-SA 3.0.",
+      "url": "https://commons.wikimedia.org/wiki/File:Schlage_everest_C123_key_blanks.jpg",
+      "original": "https://upload.wikimedia.org/wikipedia/commons/2/23/Schlage_everest_C123_key_blanks.jpg",
+      "file": "unknown.jpg",
+      "sha256": "8d43051f5c6a80787128d10b1244de032b5aa0bf9b39ba82761a0ee3a8e47009",
+      "reference_size": [319, 340],
+      "background": [173, 2, 309, 22]
+    }
+  },
+  "items": [
+    {"source":"keynet","item":"025","family":"SC1","legend":"SCHLAGE","line":[199,280,210,170,22]},
+    {"source":"keynet","item":"130","family":"SC1","legend":"SCHLAGE","line":[220,301,218,192,22]},
+    {"source":"keynet","item":"207","family":"SC1","legend":"SCHLAGE","line":[193,302,191,190,22]},
+    {"source":"keynet","item":"221","family":"SC1","legend":null,"line":[178,311,178,202,22]},
+    {"source":"keynet","item":"239","family":"SC1","legend":"SCHLAGE","line":[152,307,148,193,22]},
+    {"source":"keynet","item":"270","family":"SC1","legend":"SCHLAGE","line":[202,303,201,192,22]},
+    {"source":"keynet","item":"312","family":"SC1","legend":"SCHLAGE","line":[168,306,165,193,22]},
+    {"source":"keynet","item":"315","family":"SC1","legend":"SCHLAGE","line":[248,327,248,214,22]},
+    {"source":"kw1","item":"left","family":"KW1","legend":"KWIKSET","line":[60,124,111,110,10]},
+    {"source":"kw1","item":"middle","family":"KW1","legend":"KWIKSET","line":[111,73,176,49,13]},
+    {"source":"kw1","item":"right","family":"KW1","legend":"KWIKSET","line":[205,63,260,46,12]},
+    {"source":"everest","item":"left","family":"C123","legend":"SCHLAGE","line":[21,69,147,75,20]}
+  ]
+}

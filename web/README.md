@@ -1,0 +1,42 @@
+# LockDecoder web app
+
+A static Svelte 5 app that runs the whole pipeline in the browser: nothing is uploaded. Built with Vite; inference with ONNX Runtime Web (WebGPU, falling back to WASM).
+
+```bash
+npm install
+npm run dev        # http://localhost:5173 (also runs `npm run sync`)
+npm run build      # static site in dist/
+npx vite preview --port 5180
+```
+
+The models are not in git. Put `locator.onnx` and `reader.onnx` in `public/models/`, either from the GitHub release or with `train/export_onnx.py --fp16`. The optional stamped-code reader uses PaddleOCR's PP-OCRv4 detector and recogniser (Apache-2.0), the files RapidOCR ships: copy `ch_PP-OCRv4_det_infer.onnx` and `ch_PP-OCRv4_rec_infer.onnx` from the `rapidocr_onnxruntime` package to `public/models/stamp_det.onnx` and `stamp_rec.onnx`. Without them the app decodes from the cuts alone. `npm run sync` (run automatically before `dev` and `build`) copies `engine/catalog.json` into `src/lib/` and the ONNX Runtime WASM build into `public/ort/`.
+
+The app is published at https://key.hackback.zip by `.github/workflows/pages.yml`, which builds `web/` on pushes to `main` with the models from the release named in `MODELS_RELEASE`, checked against its `SHA256SUMS`. GitHub Pages cannot send the cross-origin isolation headers, so `index.html` loads `coi-serviceworker` (copied into `public/` by `npm run sync`), which adds them from a service worker. The first visit reloads once; after that the WASM fallback runs multi-threaded.
+
+Camera capture and WebGPU need a secure context, so a phone must reach the app over HTTPS (or `localhost`). The dev and preview servers send the cross-origin isolation headers ONNX Runtime needs for threaded WASM.
+
+## How it is put together
+
+- `src/lib/infer.worker.ts`: locator, crop, reader passes and edge tracing in a worker. The reader runs on an initial crop, on two re-centred crops, and finally at about 99 source pixels per blade height. A two-face reader's second channel gives the far-face offset, used for tilt.
+- `src/lib/stamp.ts`: the stamped-code reader. Many factory and precut keys carry their bitting stamped on the head; text is detected and read on the head crop in four orientations, and digit strings of 4 to 7 digits are kept. The decoder accepts one only if it is a valid bitting for the key type and fits the traced edge within `STAMP_TOL` of the best decode (`train/stamp_check.py`), so a misread never overrides the measurement.
+- `src/lib/geometry.ts`, `image.ts`: the canonical blade frame, affine crops (kept perpendicular to the blade back) and resampling from the full-resolution photo.
+- `src/lib/decode.ts`, `dp.ts`: the decoder, a port of `train/decode.py` and `train/dpdecode.py`, including the exact search, family ranking, tilt per key type and confidence tiers.
+- `src/lib/client.ts`, `decode.worker.ts`: a pool of up to six decode workers. Every family gets a coarse fit, the best six get the full search. The worker that ran a family's coarse fit keeps it and runs that family's full search, so the coarse grid is not computed twice. The exact search for one alignment runs in WebAssembly with SIMD (`wasm/dpcore.c`, two datums per instruction, about three times faster than the JavaScript it replaces and identical to it); `npm run build:wasm` rebuilds `src/lib/dpcore.wasm.ts` from it with clang and wasm-ld, and `node scripts/wasm_check.mjs CASES.json` checks the two give the same results. Matching starts as soon as the edges are traced, while the stamped-code reader runs. Workers report progress for step 5, and a request that takes longer than three minutes fails the worker with an error instead of leaving the page waiting.
+- `src/App.svelte`, `PhotoView.svelte`, `GaugeStrip.svelte`, `KeyDrawing.svelte`: the interface (result, evidence photo, cut gauge, and the spec drawing on the landing page).
+
+## Things that had to be right
+
+- **Decoder parity.** `scripts/parity.ts` decodes edges exported by `train/export_parity.py` and must match Python on the automatic decode, the type-given decode and the confidence tier.
+- **fp16 storage, fp32 arithmetic.** `export_onnx.py --fp16` stores weights in fp16 and casts them back in the graph. Full fp16 inference on WebGPU drifted enough to flip borderline cuts.
+- **One ONNX Runtime WASM build.** `vite.config.ts` resolves `onnxruntime-web-use-extern-wasm` so the runtime loads `public/ort/` instead of bundling a second copy, and keeps Vite's default client conditions so Svelte's browser build is used (an earlier config picked its server build).
+- **Workers** use ES module format; models are fetched with progress, then cached by the browser.
+
+## Scripts
+
+- `scripts/smoke.mjs URL PHOTO [OUT]`: headless Playwright run, prints the decoded code and screenshots each state.
+- `scripts/shots.mjs`: screenshots of every state at desktop and phone width, for design review (`OUT=dir`).
+- `scripts/parity.ts IN.json OUT.json`: browser decoder on exported cases.
+- `scripts/e2e.mjs URL PHOTO...`: headless run of photos through the built app; prints the key type, code, confidence line and whether a stamped code was matched.
+- `scripts/reliability.test.mjs`: `node --test` checks of duplicate-photo detection and decoder-worker failures.
+
+Add `?debug` to the URL to show, under a result, the inference backend, whether WASM is threaded, the core count and the time of each step. `?wasm` runs the models on the CPU even where WebGPU is available; `?debug&wasm` times that. `scripts/phone.mjs` runs photos on an adb-connected Android phone and prints that line for each.

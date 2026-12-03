@@ -1,0 +1,60 @@
+name: Deploy the app to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', 'engine/catalog.json', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # The ONNX models are not in git; this release holds the pair the app ships, the stamp reader and
+  # their checksums.
+  MODELS_RELEASE: v1.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Download and verify the models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p web/public/models
+          cd web/public/models
+          gh release download "$MODELS_RELEASE" --repo "$GITHUB_REPOSITORY" \
+            -p locator.onnx -p reader.onnx -p stamp_det.onnx -p stamp_rec.onnx -p SHA256SUMS
+          grep -E ' (locator|reader|stamp_det|stamp_rec)\.onnx$' SHA256SUMS | sha256sum -c -
+          rm SHA256SUMS
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

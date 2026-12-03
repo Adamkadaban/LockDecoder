@@ -1,0 +1,1005 @@
+# LockDecoder V3: research and design
+
+Goal: a static, browser-only web app. The user uploads one photo of a key (any
+background, orientation, finish, common residential key type) and gets back the
+key family and its bitting, with an honest confidence and a visual overlay that
+lets them confirm the result.
+
+This document records what the research says, what the local feasibility
+spikes showed, the approach I recommend, and how I can execute it mostly
+autonomously on this workstation (RTX PRO 4000 Blackwell 24 GB, 60 GB RAM,
+16 cores). No Azure.
+
+## 1. What prior work tells us
+
+Nobody has published a system that decodes arbitrary keys from arbitrary
+photos with high accuracy. Everything that works constrains either the key
+type, the capture, or both.
+
+- Sneakey (Laxton, Wang, Savage, CCS 2008). Manual landmarks, homography, then
+  matching measured cuts to depth tables for a known key type. Phone photos:
+  first-guess whole-key accuracy 80% Kwikset, 40% Schlage, top four 100%
+  (10 keys each). Schlage is harder because its depth step (0.015") is smaller
+  than Kwikset's (0.023").
+  https://securitylaboratories.org/wp-content/uploads/2020/06/SNEAKEY.pdf
+- DeepKey (Smith and Burghardt, arXiv:1811.01405). Detector, spatial
+  transformer for pose, bitting-edge segmentation, single known Yale keyway.
+  Mean max pin error 0.039 (normalized); one hand-selected print opened the
+  lock. Its lesson: localize and normalize pose first, then measure.
+- KeyNet (Ke, Chan, Yu, Stanford, 2023). 319 factory-cut Schlage SC1 keys,
+  both faces, 638 images at 512x512 on white paper, bitting labels, CC BY 4.0.
+  No accuracy reported. Useful real data, but one family, one phone, one
+  background. https://zenodo.org/records/7749369
+- SpiKey and Keynergy use sound and video. They reduce the keyspace rather
+  than decode single keys.
+- Snap Decoder (WH Software), the BSides app: user picks the blank, shoots on a
+  plain white background, edge detection plus manual correction. KeyMe kiosks
+  and Minute Key use controlled multi-camera or laser imaging.
+- Open-source decoders (KeyDecoder, Mimic) are manual alignment tools.
+
+Takeaway: the hard parts are (1) finding the key and its exact pose in clutter
+and (2) sub-millimetre measurement under perspective, glare and blur. The
+"which depth is this" step is easy once those are solved.
+
+### What a confidence label can support
+
+On the v9 real-photo test set, only 8 of 34 automatic estimates were exactly right.
+The 34 photos represent 24 physical keys (`kid` in `data/real_web/index.json`).
+That is a different population from the 184 SC1 keys used repeatedly in development.
+Neither figure tells us how often a **high-confidence** result on a new phone photo
+is wrong. The raw per-photo confidence tiers are needed for that.
+
+- [Geifman and El-Yaniv, *Selective Classification for Deep Neural Networks*](https://arxiv.org/abs/1705.08500):
+  measure both coverage (the fraction of inputs accepted) and risk (errors among
+  accepted inputs). A system that refuses every difficult photo can look accurate
+  while rarely helping. `python train/calib_report.py CACHE_DIR` reports both at
+  each tier, counts missing estimates in the coverage denominator, and distinguishes
+  zero errors from zero observations. These are measurements, not guarantees.
+- [Guo et al., *On Calibration of Modern Neural Networks*](https://proceedings.mlr.press/v70/guo17a.html)
+  show that temperature scaling can calibrate classifier logits on held-out data.
+  Our final fit scores are not logits. Do not translate a landmark peak or a fit
+  margin into a percentage likelihood that the **whole result** is right.
+- [Ovadia et al., *Can You Trust Your Model's Uncertainty?*](https://proceedings.neurips.cc/paper/2019/hash/8558cb408c1d76621371888657d2eb1d-Abstract.html)
+  find that calibration can deteriorate under distribution shift.
+  [Recht et al., *Do ImageNet Classifiers Generalize to ImageNet?*](https://proceedings.mlr.press/v97/recht19a.html)
+  found accuracy drops even on newly collected images intended to resemble an
+  existing benchmark. Report studio, render, and independently collected phone
+  results separately. Freeze thresholds on development data; reserve fresh
+  physical keys for the final comparison. For uncertainty intervals, resample
+  whole keys, not individual frames, sides, or resizes.
+- [UC San Diego's physical-key privacy study](https://jacobsschool.ucsd.edu/news/release/791?id=791)
+  demonstrated that a photograph can expose information normally protected by
+  possession of the object. Use consented, retired test keys for a new benchmark;
+  keep photos, predictions, and location metadata out of telemetry and reports.
+
+### Is this SC1? Family recognition is a different task
+
+The locator predicts landmarks and the reader predicts outlines. Neither is trained
+to read a manufacturer's mark or classify the head. The app ranks families by fit;
+its confidence tier is for the **whole reading**, not just the family name. A low
+tier is not evidence that the first-ranked family was wrong.
+
+On the ThinkStation, the saved v5/v9 results give two distinct comparisons:
+
+- KeyNet: correct family on 363/368 photos, exact reading on 356/368.
+  [The dataset](https://zenodo.org/records/7749369) contains **only SC1**.
+  Always guessing SC1 would score 368/368 on family alone. It cannot measure
+  how often another blank is falsely identified as SC1.
+- Held-out web photos: correct family on 14/34, exact reading on 8/34.
+  For the eight SC1 photos these counts are 5/8 and 4/8 respectively; one of
+  the 26 non-SC1 photos was also called SC1. The eight SC1 photos come from
+  seven physical keys. There are 24 physical keys in the entire split, and only
+  five catalog families are represented.
+
+**Can locator peaks tell us whether the family is right?** We fit a one-feature
+logistic model on the development set (26 photos, 17 keys), using the weakest
+required landmark score. We fixed the regularization in advance and gave each
+physical key equal total weight in both splits. On the existing web test set the
+Brier score was **0.2478**, compared with **0.2484** for simply predicting the
+development correctness rate for every photo (lower is better). That difference
+does not justify a new confidence badge or a production model. This is a
+retrospective diagnostic, not validation on a fresh population. Reproduce from
+the repository root on the ThinkStation with
+`python train/family_audit.py runs/analysis/l5r9 aa89bf3b0e`.
+
+**Head shape is not a family label.** In the 540 existing `dev_tilt` scenes, the
+renderer assigned its `schlage` head style to 84 scenes across **17 families**.
+Only 19 of those were SC1; another 19 were SC4. That variation is useful for a
+locator, but those style names are not ground truth for training a family
+classifier. Real catalog terminology matters too: for example,
+[Ilco lists SC1 as a keyway option on its own hardware](https://www.ilco.us/products/jimmy-proof-locks).
+Compatibility and manufacturer identity are different labels.
+
+**Did the model count wrong?** The app displays one position per pin in the
+chosen catalog family. It does not first count valleys in the photo. The v9
+web test produced the right number of positions on 21/34 photos, the wrong
+number on 12/34, and no estimate on one. Of the 21 with the right count, seven
+still had the wrong family. Among the eight SC1 photos, seven had the right
+count, five had the right family, and four had an exact reading. The report
+above now prints these as separate columns. None of these aggregate results
+establishes what happened on an unlabeled personal photo.
+
+**Marking-only pilot (ThinkStation).** We manually annotated lettering panels,
+not blades, on 12 examples: eight KeyNet obverse photos (seed 42, sampled from
+the 184 validation items), three KW1 heads in **one** source-labeled photo and
+one out-of-catalog Everest C123 head. One KeyNet panel had no readable legend.
+The other eleven had a brand legend, not a literal catalog identifier. For
+example, both SC1 and C123 panels said *Schlage*. Even perfect transcription
+would not separate those two families. License, credit, source, image dimensions
+for annotation, and panel coordinates are in [`data/markings/pilot.json`](data/markings/pilot.json).
+No images or raw OCR transcripts are distributed.
+
+We compared two readers on the photographed panels without training on those
+photos. Tesseract 5.5 English, single-line mode, required an exact token at
+word confidence 50 or higher. It returned 0/11 readable brand legends. Printed
+controls distinguished abstention from a broken reader: it recognized `KW1`
+and `SCHLAGE`, but abstained on a printed `SC1` that it read as `SCl`.
+The second reader learned only the brand words *Schlage* and *Kwikset* from
+synthetic lettering, using gradient orientations and a linear ridge classifier.
+It selected a rejection threshold on non-brand words rendered in a separate
+font set, not on the photographs.
+
+- The brand reader correctly returned 68/256 synthetic brand examples in the
+  held-out font set. On the photographs it returned just **1/11** readable
+  brands correctly and abstained on the other ten and the unmarked panel.
+- Neither reader returned a brand from any of the 12 lettering-masked panels
+  or any of the 12 background inputs. Background patches are shared within
+  each source, so those are not 12 independent negative scenes.
+- The literal-token reader returned **no family IDs**. There is only one
+  out-of-catalog example, no physical positive example with a literal family
+  token, and no SC4 photo. These results do **not** measure accuracy on stamped
+  catalog identifiers. They do show that even with a human pointing out the
+  word, these readers are not a useful basis for changing the app's selection.
+
+Reproduce on the ThinkStation: use the prepared KeyNet PNGs and save the two
+Commons `original` URLs under their `file` names in a separate directory.
+Run `python train/marking_audit.py --commons DIR --brand-probe` from the repo
+root with English Tesseract and the DejaVu Sans and Liberation fonts installed.
+Before considering a larger model, collect independently labeled, head-only
+photos that actually include **literal family stamps**, plus brand-only,
+unmarked and unknown examples. Hold out entire items and photo sources.
+
+Three pieces of ML research inform that design: [WILDS](https://wilds.stanford.edu/)
+evaluates distribution shifts across collection environments;
+[Bendale and Boult](https://www.cv-foundation.org/openaccess/content_cvpr_2016/html/Bendale_Towards_Open_Set_CVPR_2016_paper.html)
+show why forced choices among known classes need separate unknown-class testing;
+and [Hendrycks and Dietterich](https://arxiv.org/abs/1903.12261) evaluate image
+corruptions at multiple severities. Fix any rejection threshold on development
+families, then report false acceptance of unseen families and false rejection
+of known ones separately. None of these papers establishes performance on keys.
+
+## 2. Why earlier attempts likely struggled
+
+I only skimmed the V1 and V2 READMEs and did not reuse their code or
+sessions. From those, the likely structural problems were:
+
+- Models were tiny and trained on CPU (for example a 64 to 32 unit MLP over
+  patches), because compute was remote and constrained.
+- The geometry was mostly hand-built silhouette and edge heuristics with many
+  gates, which is exactly what Sneakey and DeepKey report as fragile.
+- Synthetic data did not model the 3D effects that matter (see section 3),
+  and the only real benchmark was KeyNet's clean white-paper SC1 photos.
+
+V3 changes all three: a real GPU, 3D path-traced training data with exact
+labels, and learned perception with deterministic geometry only where the
+geometry is actually deterministic.
+
+## 3. The physics of the problem
+
+Precision budget. To read a cut you must locate its root to within half a
+depth step:
+
+- Schlage SC1: step 0.015" = 0.381 mm, so error must stay under 0.19 mm.
+- Kwikset KW1: step 0.023" = 0.584 mm, so under 0.29 mm.
+
+A 25 mm blade that spans 1000 px gives 40 px/mm, so 0.19 mm is about 7.6 px.
+Downscale the whole photo to 512 px and the same tolerance is about 1.5 px.
+Pixels are only an upper bound, though: source blur, foreshortening,
+machining tolerance (about +-0.003"), reference-line error and correlated
+rectification error all eat into the budget, and upsampling a crop adds no
+information. The real minimum source resolution and the supported tilt range
+must be measured on real photos, using high-percentile depth error rather
+than averages. Design consequence: localize at low resolution, read the cuts
+from the original full-resolution pixels.
+
+The side-wall effect. A key is about 2.2 mm thick. Rectify the photo onto the
+key's face plane and a contour lying thickness T behind that plane shifts by
+about T * tan(tilt): 0.39 mm at 10 degrees (one full Schlage step) and 1.0 mm
+at 25 degrees. How much of that lands on the bitting edge depends on the tilt
+direction relative to the edge. Milled keyway grooves and bevels add more
+surfaces at other depths. So a silhouette or background-removal mask can
+measure the wrong edge by up to two depth steps, and no single homography is
+exact for every visible contour. The quantity we need is a defined metrology
+edge (for example the outline at the key's face plane), and the model must
+learn to find it in the presence of walls, grooves and shadows. Only true 3D
+renders contain these effects. This is the strongest argument for 3D
+synthetic data over 2D compositing, and also the main reason the supported
+tilt range has to be limited and measured.
+
+Scale comes from the key. Every family spec fixes blade height,
+shoulder-to-first-cut distance and spacing, so the key is its own ruler
+provided the shoulder and blade back are visible and the family is right.
+No coin or card is needed in that case.
+
+Verified spec numbers (inches; root height is measured from the blade back):
+
+- Schlage SC1: shoulder to first cut .231, spacing .156, root 0 = .335 to
+  9 = .200, step .015, MACS 7, 100 degree cutter with .031 flat, blade .343.
+  Sources: Schlage spec chart (lsamichigan.org), Framon FC10031 cutter.
+- Kwikset KW1: shoulder to first cut .247, spacing .150, root 1 = .329 to
+  7 = .191, step .023, MACS 4, 90 degree cutter. Flat is .080 (Hudson
+  CW-1014) or .084 (ervanalb/keygen); blade .335. References conflict, so
+  these must be checked against physical keys with calipers before training.
+
+Third-party key generators (nrpatel/PhysicalKeygen, ervanalb/keygen) state
+that their dimensions are approximate and include 3D-printing fudge factors.
+V3 generates its own geometry from the spec tables and verifies it visually.
+
+## 4. Approaches considered
+
+A. Deterministic edge pipeline (Sneakey or Snap Decoder style). Fully
+explainable, no training, but brittle in clutter, glare, shadow and tilt. This
+is roughly where V1 and V2 ended up.
+
+B. End to end (image in, bitting out), trained on renders. Simple, and it is
+the idea from the green-screen video. Done naively on a downscaled whole
+photo, the network has to learn sub-millimetre metrology from too few pixels.
+The fair version is B': detect and crop the key, then run a high-resolution
+pretrained encoder with one depth classifier per station. B' keeps the
+detail, needs no coordinate maps or edge regression, and can still draw the
+decoded outline for the user. It is the baseline every extra component of C
+must beat on real photos.
+
+C. Hybrid, learned perception plus spec geometry. Networks do what networks
+are good at (finding the key and its face edge in messy real photos); the
+spec does what geometry is good at (scale, station positions, valid depths,
+MACS). Every intermediate output is visual and checkable. I expect C to
+generalize better under tilt and to fail more transparently, but that is a
+hypothesis. Components get added only when ablations on real photos show
+they improve whole-key accuracy over B'.
+
+D. Render and compare refinement. Given a family and a pose estimate, search
+for the bitting and pose that best explain the predicted face-edge map. Useful
+for ranking candidates, but its scores are not probabilities: a wrong
+candidate can fit a confidently wrong edge map very well. Deferred until
+simpler decoding is measured.
+
+CorridorKey (Corridor Crew's synthetic-trained keyer) is a useful reference.
+v1 trained a Hiera encoder on renders; v2 moved to frozen foundation models
+(C-RADIOv4, MoGe-2, RVM) with heads trained only on in-house renders. Same
+lesson here: start from a strong pretrained backbone, and use renders for the
+task-specific part.
+
+## 5. Recommended pipeline (C, gated against B')
+
+1. Locate and classify (about 640 px input). One network with a pretrained
+   backbone (DINOv2 ViT-S/14, Apache 2.0, or DINOv3 ConvNeXt-T; DINOv3 has a
+   custom commercial-OK license to review) and heads for: key instance mask,
+   key family, face up or down, which edge is cut, and landmark heatmaps
+   (shoulder corners, tip, points along the blade back). It also outputs a
+   dense canonical-coordinate map over the blade (each pixel predicts its
+   position in millimetres in the key frame, NOCS style). This makes the
+   homography a robust RANSAC fit over thousands of correspondences instead
+   of four fragile keypoints.
+2. Rectify. Fit the homography, then resample the original full-resolution
+   photo into a canonical blade strip at a fixed 30 px/mm (about 1000 x 360).
+   Deterministic, in TypeScript.
+3. Read the bitting (on the strip). A small CNN predicts (a) the face-edge
+   height for every column, with sub-pixel regression and uncertainty, and
+   (b) a probability over valid depths at each station. It is trained on
+   synthetic strips with deliberately perturbed homographies so it tolerates
+   stage 1 and 2 errors.
+4. Decode. Combine station probabilities with spec constraints (MACS, valid
+   depths, optional master-key rules) into a ranked list of whole-key
+   bittings. Constraints can make a wrong answer look more convincing, so
+   whole-key confidence must be calibrated on held-out real photos.
+   Optionally refine the top candidates with render and compare (approach D).
+5. Show the work. Draw the decoded key outline over the photo. The user can
+   drag a station if needed. Low confidence triggers a specific retake hint
+   ("shoot from directly above", "move closer", "glare on the blade").
+   A second photo (other side, or another angle) is the cheapest way to raise
+   accuracy. Its errors are correlated with the first photo's (same key,
+   same wear, same model), so the fusion rule is calibrated on real data
+   rather than naively multiplying probabilities.
+
+Homography caveat: the canonical-coordinate correspondences are restricted to
+the face plane (labels define that support explicitly). RANSAC removes
+outliers but not systematic bias, so residual depth error is measured across
+tilt directions and both faces.
+
+Pretrained real-world segmenters are a strong asset. I ran BiRefNet (MIT) on
+your laminated-badge Schlage photo: it isolated the key through glare and the
+plastic sleeve, and at full resolution its boundary follows the real V-cuts.
+In the deep cuts it sometimes includes the dark side wall or shadow, which is
+exactly the sub-millimetre ambiguity stage 3 must resolve. Plan: either
+fine-tune BiRefNet-lite on renders as the stage 1 mask head, or use it as a
+teacher.
+
+## 6. Synthetic data engine
+
+Blender 5.3 as a Python module (bpy from PyPI, Python 3.13), Cycles with OptiX
+on this GPU. Verified working in `spike/render_spike.py`.
+
+Spike results:
+
+- 1280x960, 64 samples with OptiX denoising: about 0.8 s per labeled frame,
+  so roughly 4,000 per hour or 100k per day.
+- Labels (cut roots on the visible face, shoulder, tip, blade back) are
+  projected exactly from the 3D model. I checked them visually at full
+  resolution and they land on the cut roots.
+- Visual QA found three bugs that numeric checks would have missed: keys
+  rendered grey because curve-to-mesh conversion left an empty material slot;
+  Blender's default 10 cm near clip cut the scene for close cameras; labels
+  sat on the hidden face for flipped keys. All are fixed. I also verified the
+  generated 2D outline against the spec (symmetric 100 degree V-cuts with
+  .031 flats at the right roots).
+- Known label issue to fix before scaling: the spike projects cut roots on
+  the nominal face plane, but its milled grooves (and bevels) remove material
+  there. For example Schlage depths 3 and 4 fall inside a 6.8 to 7.6 mm
+  groove, so those label points sit over empty space. Engine v1 must emit
+  two label sets: amodal metrology points (the ideal outline the depth spec
+  refers to) and visible-surface edges computed from the final mesh, with
+  visibility flags.
+
+What the full engine needs beyond the spike, roughly in priority order:
+
+- Geometry: per-family blade, shoulder, tip and keyway groove profiles from
+  spec drawings; many head shapes (OEM, aftermarket, rubber-capped, novelty);
+  worn and rounded cuts; stamped text.
+- Materials: brass, nickel-silver, plated and painted aluminium, brushed
+  anisotropy, scratches, fingerprints, tarnish.
+- Scenes: CC0 Poly Haven HDRIs and textures (wood, fabric, paper, stone,
+  skin-like); hands holding the key; key rings with other keys overlapping;
+  laminate and plastic sleeves with glare, as in your test photo.
+- Camera: phone-like focal lengths, tilt 0 to 35 degrees, close-focus depth
+  of field, motion blur, noise, JPEG, HDR tone mapping and sharpening halos.
+- Labels per image: face mask and full silhouette, canonical coordinate map,
+  landmarks, bitting, family, flip, tilt.
+- Mix: DOPE found that mixing randomized and photorealistic renders beat
+  either alone, so do both.
+
+Scale target: 100k to 300k images for stage 1 (1 to 3 days of rendering), plus
+blade-strip renders at higher resolution for stage 3.
+
+## 7. Real data and evaluation (the part V1 and V2 lacked)
+
+Synthetic metrics only show the pipeline can learn. Only real photos of
+physical keys with known bitting show it works.
+
+- KeyNet: SC1 only, clean backgrounds. Use for stage 3 evaluation and light
+  fine-tuning, split by physical key.
+- Your benchmark (needed from you). About 20 to 40 physical keys across SC1
+  and KW1 to start, labeled once with calipers, a depth gauge or Snap Decoder.
+  Cheap sources: your own keys, a bag of used keys, or blanks cut to known
+  codes. Shoot each key about 10 times: different surfaces, in hand, on a ring,
+  angled, both sides, two phones if possible. That is 200 to 400 photos. I
+  cannot create this myself.
+- Rules: split by physical key; never tune on the test split; report
+  per-station accuracy, whole-key exact and top-3, and accuracy versus
+  coverage when the app is allowed to abstain.
+
+Starting targets: at least 95% per station on KeyNet; on your benchmark at
+least 90% per station, 70% whole-key top-1 and 90% top-3, with low-confidence
+photos refused rather than guessed.
+
+## 8. Browser deployment
+
+- ONNX Runtime Web with the WebGPU provider and a WASM fallback. WebGPU now
+  ships in Chrome and Edge (desktop and Android 12+) and in Safari 26
+  including iOS. Feature-detect and benchmark the exact exported graph.
+- Models: stage 1 around 20 to 30M parameters in fp16 (40 to 60 MB) for
+  desktop, with a distilled MobileNetV4-class version (5 to 10 MB) for phones.
+  Stage 3 is a few MB. Export with fixed shapes, opset 18 or newer, and check
+  ONNX output against PyTorch per provider.
+- Geometry (homography, resampling, decoding) in plain TypeScript. OpenCV.js
+  (about 13 MB) is not needed.
+- Everything runs on-device; photos never leave the browser. Static hosting,
+  models cached by the service worker.
+
+## 9. How I would run this autonomously
+
+- Fixed loop: generate, train, evaluate, review, adjust. All on this GPU.
+- Visual QA at every stage. I review contact sheets of renders with label
+  overlays, rectified strips, and every real-photo failure, as I did in the
+  spike. Scripted checks also run (labels reprojected onto masks, label and
+  parameter distributions, no duplicate or degenerate scenes).
+- Failure-driven realism. Each real-photo failure gets a category (glare,
+  side wall, shadow, blur, overlap, unusual head, wrong family). The fix goes
+  into the generator, not into a special-case rule in the app.
+- Gates before anything ships: real benchmark numbers, PyTorch vs ONNX parity
+  tests, browser latency on a phone, and a multi-model UI/UX review.
+
+## 10. Milestones
+
+The order is chosen to run the decisive experiment first, before investing in
+a big rendering engine. The big risk is synthetic-to-real transfer of
+sub-millimetre measurement, not rendering throughput.
+
+0. Real development set first. A small known-bitting set from you (a few
+   keys, tilted and flat, cluttered and clean), plus KeyNet and your existing
+   Schlage photo (78358). Keep separate physical keys untouched for the
+   final test.
+1. Oracle-geometry experiment. Hand-place the shoulder and blade-back
+   landmarks on the real dev photos (oracle pose), rectify, and run a reader
+   trained on a minimal SC1 render set with correct amodal and visible labels.
+   In parallel, train baseline B' on the same data and crops. This separates
+   "can the reader cross the domain gap" from "can we localize", in days
+   rather than weeks.
+2. Only if step 1 works: predicted rectification (stage 1) compared against
+   the oracle, then end to end on the dev set. Add canonical-coordinate maps,
+   edge regression or render and compare only where ablations show a real
+   gain over B'.
+3. Engine v1 at scale: full randomization guided by real-photo failure
+   categories, plus KW1 (with dimensions measured on physical keys).
+4. Browser app: upload, overlay, correction, retake hints, multi-photo fusion.
+5. More families: SC4, KW10, Weiser, Yale, Master, Best SFIC, added by spec
+   plus a few real photos each.
+
+## 11. Risks and open questions
+
+- Head shapes and keyways vary widely, so family identification from the
+  head alone may be unreliable. A family picker with "auto" as the default is
+  a cheap safety net.
+- Worn keys have rounded roots, so depth estimates bias shallow. Model wear in
+  the renders and measure it on the benchmark.
+- Strong tilt combined with glare may simply be unreadable. In that case,
+  refusing with a clear retake hint is the correct product behaviour.
+- Kwikset flat width and blade height conflict across references and must be
+  measured.
+- Responsible use: decoding a key from a photo is a known physical-security
+  risk (Sneakey's whole point). The app should be framed for decoding your own
+  keys, as Snap Decoder is.
+
+## 12. Improvement plan after the first KeyNet evaluation (November 27)
+
+### Findings
+
+- Failure patterns on 368 KeyNet validation photos: orientation and colour hardly matter. Sharpness (29% to 58% exact from blurriest to sharpest quarter), darkness and the back face (38% vs 55%) matter most. The decoder's own fit error is the strongest predictor: 91% exact in its best quarter, 9% in its worst.
+- With the single-pass decoder, 89 of 198 failures were search errors (the true bitting fitted the traced edge better than the answer), 25 were near ties, and 84 were wrong edges. A joint search that alternates alignment and codes from several starts fixed most search errors: 46% to 61% single photo, 79% on front faces.
+- Two photos are the biggest lever. Keeping the better-fitting side reaches 89%. When both sides agree (34% of keys) the result is 98% exact.
+- A classical erf edge fit on top of the learned edge made things worse (35 to 37%): glare, brass texture and shadows win over the silhouette on these photos. Classical refinement is only worth revisiting on clean straight flanks, as a fused signal with outlier rejection, not as a replacement.
+
+### Next steps, in expected order of impact
+
+1. **Original KeyNet photos.** The released 512 px images were downsampled from 2048 px crops, and the authors offer the originals on request. That is four times the pixels per depth step and a more realistic benchmark. This needs a request from the project owner.
+2. **Back-face reader.** Retrain with the chamfered-edge renders, and add amodal labels that separate the silhouette from shadow and chamfer edges.
+3. **Joint two-side decode.** Instead of picking the better side, fit one bitting to both traced edges together, with per-side alignment.
+4. **Per-cut uncertainty from the reader.** Predict an edge-position uncertainty per column and weight the decoder fit by it, so glare and shadow regions count less.
+5. **Capture guidance.** In the camera flow, warn about blur, darkness and a small key before decoding, since these drive most remaining errors.
+6. **Real test photos of other key types.** Kwikset, Weiser and others with known codes from the owner, about 10 shots each, to confirm the gains beyond Schlage.
+
+## 13. What the benchmarks can establish (November 28)
+
+The reported 91% exact on 245 clear renders and 99% exact among high-confidence
+renders answer different questions. Neither establishes over 95% exact on
+**all attempts for each family**. The clear set contains 67 SC1 scenes but
+only 3 American Lock scenes. The public [KeyNet dataset](https://zenodo.org/records/7749369)
+contains only SC1. Its 184 validation keys are distinct from the 135 keys
+assigned to fine-tuning, but repeated evaluation and threshold selection make
+the 184 a development set. Resizing the BSides photo nine times is a sensitivity
+test on one key, not nine independent measurements.
+
+There is a separate problem with `data/synth/v1`: `train/common.py` splits on
+image index, while `engine/render.py` records the same `scene_idx` for several
+camera views. Running `.venv/bin/python train/audit_scene_split.py` found 675 of
+721 validation images with a confirmed same-scene view in the training split.
+This tests split membership, not whether a particular checkpoint saw the image.
+It does not establish overlap in the separate `clear_v1` set.
+
+For an independent benchmark, group captures of the same physical object or
+rendered scene **before** assigning splits. Reserve a final set not used for
+tuning, and report a numerator and denominator for each family. Count rejected
+inputs in the all-attempt denominator. Report accuracy among accepted inputs
+alongside the fraction accepted, not in place of the all-attempt number.
+Keep single-view and two-view trials separate. These distinctions also apply
+to a family-identification-only benchmark.
+
+Even a perfect observed score on a small sample is weak evidence. For `n`
+independent successes in `n` trials, the one-sided 95% exact binomial lower
+bound is `0.05 ** (1/n)`. For one family, 59/59 is just above a 95% lower
+bound; 20/20 is not. For simultaneous 95% bounds across 12 families using a
+Bonferroni adjustment, the corresponding zero-error count is 107/107 per
+family. These examples assume a fixed evaluation and representative independent
+trials, not multiple photos of a few objects. They are evidence thresholds,
+not accuracy achieved by the app.
+
+References: [scikit-learn on grouped evaluation and tuning leakage](https://scikit-learn.org/stable/modules/cross_validation.html#cross-validation-iterators-for-grouped-data);
+[NIST on confidence intervals for proportions](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm).
+
+## 14. Per-key-type accuracy on held-out renders (November 28)
+
+Following section 13, the benchmark was rebuilt before any tuning. `FAMILY_CYCLE=1` in
+`engine/render.py` assigns key types round-robin, one view per scene, with seeds never used for
+training. Development sets (400 clear, 430 handheld) were used for every decision; two test sets
+(1099 clear, 1169 handheld, 84 to 103 keys per type) were scored only after the decoder was frozen.
+
+Diagnosis came first. The reader's traced edge was within about half a crop pixel of the true
+outline (`train/reader_edge_error.py`, `train/station_bias.py`), and decoding the true outline in
+the pipeline's own crop (`train/oracle_decode.py`) reproduced most failures, so the decoder, not
+the reader, limited clear-photo accuracy. Fixes, in order of effect:
+
+1. Uncut-height normalisation rejected the correct plateau when all cuts were deep (all cuts read
+   shallow).
+2. The local code search often stopped at a worse fit than the truth. It was replaced by an exact
+   search: for fixed alignment and datum the L1 profile error splits into terms over neighbouring
+   cut pairs, so a Viterbi pass finds the best bitting, and the alignment is searched on a grid then
+   refined by pattern search. Each code pair costs a binary search for the crossover of the two cut
+   profiles plus prefix-sum lookups (`train/dpdecode.py`, verified against brute force).
+3. Tip-stop keys placed cuts without the perspective term used elsewhere.
+4. At 10 to 15 degrees tilt the datum offset reached 0.05 blade heights, outside the search range;
+   widening it needed a soft prior, or a one-step whole-key shift became a datum offset.
+5. Reading the final trace at 0.55 source pixels per crop pixel instead of 1.0 improved automatic
+   type identification on handheld renders and fixed the real BSides photo, which full-resolution
+   reading misread as Kwikset.
+
+Ideas tested and rejected: weighting cut roots over peaks (helped the worn BSides key, cost about
+1% on renders), a crop-frame shear term (no gain once the datum range was fixed), averaging traces
+over several reading scales, and a two-stage datum search (faster, lost a hard case).
+
+Result: every type is above 95% exact on both test sets, with the type given and fully automatic
+(README, Results). The first test pass used full-resolution reading; after the switch to 0.55, made
+on development data and the BSides photo, both test sets were scored once more. Real-photo evidence
+still covers only Schlage SC1 (KeyNet single photo 67%, two photos 91%; BSides exact at 5 of 8
+resizes, the misses all low confidence). Per-type real-world accuracy for the other eleven types
+needs real photos with known bitting; `train/eval_photos.py` scores a folder of them.
+
+## 15. 18 key types, 18,000 held-out renders, and real web photos (November 29)
+
+The catalog now covers every residential single-sided type in Snap Decoder 3.4, the app used at
+BSides (its other 22 types are automotive edge-cut or track keys): Sargent 5-pin, Weiser 6-pin,
+Corbin Russwin System 70, pre-1992 Kwikset (odd depths only) and Lockwood LW4/LW5 were added, and
+Sargent, Weiser, Arrow and Yale were corrected against Tyler J. Thomas's Key Bitting Specifications.
+`engine/check_catalog.py` found that Weiser's MACS 6 is geometrically impossible with its 100 degree
+cutter and .090 flat (neighbours would cut away a shallow cut); the pin chart's MACS 5 is used.
+
+Test renders use 100 HDRIs and 100 textures that are not in the training pool and four times as
+many coloured keys. Development renders (training assets) drove three decoder changes: a wider
+depth-to-spacing ratio grid (tilt foreshortens one axis by up to 3.5%), a soft prior on that ratio
+(real worn keys otherwise exploit it, as the BSides photo showed), and refining only the six best
+families by coarse error (identical results on development data, 1.6 times faster). The decoder
+was frozen (`runs/frozen3`) before the test sets were scored; one crash fix afterwards only
+affects inputs that previously raised an exception.
+
+Results are in the README. With the key type given every type is above 96%. Automatic detection
+confuses near-identical specs (pre-1992 vs current Kwikset, Lockwood vs Schlage) 5 to 7% of the
+time.
+
+Long render runs exposed a memory leak in Blender as a module (about 8 MB per scene); six workers
+reached about 15 GB each and triggered the OOM killer. `engine/render_worker.sh` restarts
+`render.py` every 150 scenes, and heavy jobs run in memory-capped systemd user units.
+
+Real photos with stated bitting were collected from YouTube, posts and conference slides
+(`data/real_web`, 60 photos, 41 keys). Marketplaces and Reddit block this network. On the 20
+held-out photos of supported types only 7 read exactly. Failures are (1) the key not located when
+it is small, held, tightly cropped or low resolution, and (2) a consistent one-depth-deep reading
+on close-up handheld photos, where the shifted code fits the traced edge better than the truth
+even without priors: a measurement bias, not a search failure. KeyNet (flat, top-down) does not
+show that bias. The next step is training data that looks like close-up handheld photos (fingers,
+tight framing, strong perspective, worn brass), with these photos as the check.
+
+## 16. Memory growth, and a plan for real photos (November 29)
+
+### Renderer memory
+Measured with controlled loops (fixed seeds, RSS after every scene; throwaway scripts, not kept, during
+the investigation):
+- Full scenes grew 12-18 MB per scene; with rendering disabled (scene construction only) 14 MB.
+  Cycles is not the cause. Purging orphan data blocks did not help, and Blender's own data-block
+  counts stayed constant. Python allocations (tracemalloc) grew under 1 MB in 40 scenes.
+- Resetting Blender and loading HDRIs and textures: no growth. Building the key mesh (boolean groove
+  cutters, bmesh bevel): 2 MB per key.
+- `malloc_trim(0)` after each key cut that loop's growth from 296 to 32 MB over 150 keys;
+  `MALLOC_ARENA_MAX=1` to 21 MB. Most of the growth is glibc heap fragmentation: Blender's threaded
+  mesh operations free their memory, but it stays in per-thread arenas.
+- With trimming and two arenas, full scenes still grow 4-6 MB per scene, also without rendering: a
+  genuine native leak in Blender's scene construction, not located further (that needs a native
+  heap profiler such as heaptrack).
+`engine/render.py` now trims the heap after every scene, `engine/render_worker.sh` caps arenas at
+two and restarts the process every 150 scenes, which keeps each renderer under about 2 GB.
+
+### Real photos: what is known
+On the development photos (never the held-out ones):
+- Failure A, key not found: tip outside the frame, tight low-resolution crops without the head, a
+  tall narrow screenshot, fingers across the blade. Lowering the score threshold does not help.
+- Failure B, one-depth shift: the reader traces the near-face outline accurately (within 0.01 bh on
+  tilted renders; the far face is 0.08-0.15 bh away), and the uncut-height normalisation is right.
+  The decoder is the cause. Tilt about the key's long axis shortens heights by cos(theta), which
+  the normalisation cancels, but the crop scale comes from the blade height, so the key looks
+  1/cos(theta) longer: fitted horizontal scale 1.06-1.13 (beyond the 1.10 grid). The decoder ties
+  the depth scale to that horizontal scale, which inflates depths by a few percent, and the datum
+  offset turns that into a whole-key shift. Controlled renders tilted 30 degrees about the long axis:
+  even the true outline decodes 4/8 with the current decoder, 8/8 with the tie removed.
+- The tie exists for a reason: the worn BSides key needs it. Removing it lifts the development photos
+  from 8/14 to 11/14 (type given) but drops BSides from 8/8 to 2/8; a prior centred on the true depth
+  scale gives 1-3/8. From the traced profile alone the decoder cannot tell tilt (depth scale 1) from a
+  mis-measured blade height (depth scale tied), and worn flanks remove the slope cue between them.
+
+### Plan
+Scope: photos of a key the user is holding, taken with the app's capture guide (the Snap Decoder
+setting), not arbitrary or covert photos. Accuracy is claimed per physical key and per attempt.
+1. Measure tilt instead of guessing it. Train the reader to also predict the far-face outline (the
+   renderer already has H_hid): the visible side-wall width is thickness * sin(theta), which fixes
+   cos(theta), so the decoder's depth-scale prior can be centred where geometry puts it, per photo.
+   Validate on paired tilted renders (same key, tilt as the only variable) and on BSides.
+2. Decoder: widen the horizontal-scale grid to 1.25 and use the measured tilt as above; keep the
+   plausibility terms consistent with it. Re-check 5- vs 6-pin confusion on renders across all
+   families with tilt 0-35 degrees.
+3. Render data for the cases that fail: long-axis tilt up to 35 degrees close to the lens, fingers
+   across the blade (not only on the head), tip or head near the frame edge, two keys per frame,
+   phone processing (sharpening, HDR tone mapping, JPEG). Retrain the locator with crop
+   augmentation; retrain the reader with the two-face target.
+4. Capture guide in the app: live camera with an outline to align the key, checks that the shoulder
+   and tip are in frame and the key is large enough, a tilt warning from the measured side wall, and
+   an optional second side. Ask for the brand when the top two types are near-identical specs.
+5. Edge detection: not a priority. The trace is already on the visible edge, sharper edge detectors
+   measure a different thing (image edges, not the machined face), and classical refinement hurt on
+   KeyNet. Revisit only if the far-face target shows the reader is the limit.
+6. Evaluation: tilted renders first, development photos only as a check, the held-out web photos
+   once at the end. For a real claim, photograph owned keys with the capture guide: 59 keys
+   with no failures, or 93 with one, to show over 95% with 95% confidence, more per family, each key
+   scored once per attempt, labels measured independently with a key gauge before running the model.
+
+## 17. Measured tilt, handheld data, and honest confidence (November 29)
+
+Following the plan in section 16. Development data only; the held-out web photos were not scored.
+
+### Tilt from the far face
+- Concept test (`train/tilt_oracle.py`, 540 renders tilted 0-35 degrees about the long axis, all 18
+  types): decoding with the tilt measured from the true near and far faces, type given, went from
+  440 to 518 of 540 with the reader's own near-face trace; flat keys (under 10 degrees) were
+  unchanged at 144/144. The decoder's depth-to-spacing prior is centred at cos(theta) per type,
+  using each blank's thickness-to-height ratio (`decode(far_offset=...)`, `catalog.json`
+  `thickness`), and the horizontal scale grid is divided by it.
+- Reader v5 (`train_reader.py --two-face`) predicts the far-face outline as a second channel.
+  Its tilt estimate is within 3.3 degrees (median) of the camera tilt. On the same renders, type
+  given: 82.2% without and 94.3% with the measured tilt (automatic 69.3% to 85.2%); by tilt band
+  0-10: 144/144, 10-20: 139/141, 20-25: 96%, 25-30: 90%, 30-35: 76%.
+- Real photos: neutral. KeyNet scans are flat (78.0% type given either way); on the development
+  web photos the tilt changed one decode, for the better.
+- The app notes tilts above 25 degrees; the reading still corrects for them.
+
+### Training data fixes found by looking at the renders
+- Fingers: the handheld preset placed fingertips 3-7 mm above the key and up to 4 mm into the
+  blade, so with camera tilt about 20% of handheld renders hid the cuts the reader was asked to
+  trace. Fingers now sit beside the blade back (overlap up to 1.8 mm, low enough that parallax at 35
+  degrees stays below the deepest roots) or on the bow; renders with fingers from the old preset
+  were set aside.
+- Exposure: 8-9% of non-clear renders (training and the new tilted test set) were blown out, often
+  with the key invisible. Handheld renders now auto-expose like a phone in 85% of scenes. Renders
+  where neither a person nor the model could see the key edge (`train/visibility.py`: both bands
+  around the outline clipped) are excluded from benchmarks: 11 of 1800 in the tilted set.
+- Locator: random tight crops (bow cut off, narrow frames) fixed real web crops and closeups, but at
+  a 50% rate also taught it to ignore second keys in the frame. At 25% (locator v4), gross locator
+  failures on 5400 held-out renders fell from 36 (v2) to 17, and the real development photos found
+  two more keys.
+
+### Negative results
+- A reader fine-tuned on renders with thumbs covering more of the blade back (v6) was better on
+  renders and worse on every real photo that changed (BSides 0/9 sizes, one web photo lost); v5
+  ships.
+- A consensus (RANSAC-style) blade-back fit did not help when a finger hides the back: the reader
+  then traces the finger edge along the whole blade (0.1-0.2 bh off), which no line fit can undo.
+  With the whole back hidden there is no reference for the depths in the image; the capture tips
+  ask for a clear blade.
+- Weiser keys whose first cut is deep (7 to 9) have no uncut blade left behind the shoulder, so the
+  height normalisation rests on a cutter flank and the whole bitting can shift by one depth with
+  almost no change in fit (both errors within 0.0005 on the true outline). 8 of 11 Weiser handheld
+  misses were of this kind.
+
+### Confidence
+The BSides key reads 78358 or 78369 depending on small crop changes (reader and locator versions,
+photo size): a worn key between two bittings that need slightly different alignments. Per-cut
+margins at the chosen alignment did not see this, so the app showed a wrong code at high
+confidence. The exact search now also records the best different bitting at any alignment it
+visited (`alt_margin`, `alt_codes`); the confidence tier uses it, and the app names that bitting and
+the cuts that differ, with one tap to use it. On renders this moves few results out of high
+(handheld: 297 to 287 of 300) and removes the one wrong high; on the development web photos,
+high-confidence results went from 7 (one wrong) to 4 (none wrong), and BSides is no longer shown as
+high at any size.
+
+### Near-identical key types
+Lockwood LW4 and Schlage SC1 share spacing, root depths and increment (first cut 0.009 inch apart);
+pre-1992 Kwikset (odd depths, .0155 step) lands within 0.002 inch of current Kwikset depths for its
+extreme codes. Automatic type errors between them usually describe the same physical cuts.
+`family_report.py` now also reports `phys`: the automatic decode cuts the same key as the truth
+(positions within 0.015 inch, roots within 0.008 inch) even if the type name differs.
+
+### Keys without an uncut plateau
+When the top edge falls steadily just behind the shoulder (`decode.no_plateau`), and only for key
+types whose deepest first cut can actually reach that region (`plateau_can_vanish`: Weiser, Yale,
+American, BEST, Lockwood; not Schlage or Kwikset, where a falling edge there means wear), the
+decoder loosens the tie between depth scale and spacing (wider ratio grid, weak prior). On the
+100-per-type subsets this fixed 9 type-given reads and broke 3 (all whole-key shifts on such keys,
+each then shown as "Two readings fit" with medium or low confidence); real photos were unchanged
+(BSides, KeyNet, web development photos). The first version applied to every type and lost a
+BSides size, which is why it is gated by type.
+
+### Results with the final models (locator v4, reader v5, decoder above)
+Type given, held-out test renders (unseen HDRIs and textures):
+- Clear, 100 per type: 99.7%; lowest Yale 5-pin 97.0%.
+- Handheld, 100 per type: 99.2%; lowest Weiser 5-pin 94.7% (89 of 94). On all 483 Weiser 5-pin
+  handheld renders 96.9% (lower 95% bound 95.3%), all 488 Weiser 6-pin 98.6%. Every type is above
+  95% on this set.
+- Tilted handheld (new, 0-30 degrees, fingers including along the blade back): 90.9%; by tilt
+  97.0% under 10 degrees, 92.9% at 10-20, 83.7% at 20-25, 80.1% at 25-30.
+Automatic: clear 98.3% (99.0% counting decodes of a physically identical spec), handheld 97.3%
+(97.7%).
+
+Real photos: KeyNet single photos 76.6% exact (previous models 67.7% with the same decoder;
+front 89.7%, two sides 92.9%, high confidence on 65% at 99.2% exact). Web development photos 10 of
+20 type given. BSides 3 of 9 sizes 78358, otherwise 78369 with 78358 shown as the second reading,
+none at high confidence.
+
+### What would move the real-photo number
+The remaining real failures are not tilt: thumbs over the blade back (no depth reference left),
+demonstration keys cut outside spec, and keys the locator misses in small or busy frames. The
+render-side fixes above did not transfer to these photos, and a held-out claim on 20 web photos
+cannot show 95% anyway (it needs about 59 keys with no misses). The next step is the one in
+section 16, item 6: photograph owned keys with the capture guidance (held by the bow, blade clear)
+and measure them with a gauge first.
+
+
+## 18. Straight crops, plated keys, and what the manual method checks (November 30)
+
+Prompted by two flat photos of a black Schlage SC4 (141572) from a decoding tutorial: the app
+showed the blade rotated and read it as a 5-pin SC1 or an Arrow 6-pin.
+
+### How people decode keys by hand
+Two references, transcribed locally with Whisper (YouTube blocked transcript requests): a tutorial
+that scans a key at 1200 dpi and measures it in an image editor, and Deviant Ollam's talk on copying
+keys from photos and molds. Both do what the decoder does, by hand:
+- Straighten first (scanner bed, or graph paper behind the key).
+- Measure every root depth from the bottom of the key (the blade back) to the bottom of the cut,
+  and compare with the chart's root depths, or lay chart lines over the photo.
+- Contrast: separate the key from other keys, plain background.
+- Many keys carry their bitting stamped on the bow (direct codes): reading the stamp would be an
+  independent check (two development photos show one). Not implemented.
+
+### Sheared crops
+The crop's vertical axis came from the shoulder-back landmark (the least certain of the four) to
+the shoulder-bit landmark, and the edge-based refinement rebuilt the frame perpendicular in crop
+coordinates, so any shear survived. On flat KeyNet scans the crop shear was 5.8 degrees (median),
+over 25 degrees for one photo in ten; renders only 1-2 degrees. `crop_affine(ortho=True)` (and
+`cropAffine` in the browser) keeps the vertical axis perpendicular to the blade back. Same reader
+and decoder, before and after: KeyNet type given 79.1% to 89.7% (automatic 76.6% to 86.7%), BSides
+3 to 8 of 9 sizes, development web photos unchanged (10 of 20), handheld renders unchanged
+(297 vs 298 of 300), tilted renders 273 to 276 of 298.
+
+### Plated keys
+On the black key the reader took the bottom of the bright milled groove for the blade back, so the
+blade looked about 15% shorter and every type fitted with a stretched horizontal scale; that is the
+measurement the manual method depends on. Renders had no plated keys. `PLATED` now gives keys a
+dark coating (black nickel, paint) with bright metal on milled faces (grooves, ledges, chamfers,
+cut flanks), classified from the mesh after the boolean cuts. Reader v7 is reader v5 fine-tuned
+with 3000 such renders (half plated). With straight crops, against reader v5: BSides 9 of 9 sizes
+(8), web development photos 12 of 20 type given (10), handheld renders 99.0% (99.0%), tilted
+renders 93.3% (92.0%), KeyNet type given 90.2% (89.7%). On the flat scanned SC4 photo the far-face
+offset fell from 0.013 to 0.002 bh and it reads 141572 automatically. But automatic KeyNet decoding
+fell from 86.7% to 75.8%: v7 traces past the tip of many KeyNet keys (into the shadow and the bright
+chamfer beyond it, tip on average 0.06 bh further out, 0.14 among the new errors), which leaves
+room for a sixth cut, so Schlage 5-pin keys read as 6-pin. On renders both readers place the tip
+exactly. The app keeps reader v5 with straight crops; the plated renders go into the next reader
+fine-tune together with the KeyNet pseudo-labels at a higher share, and the tip on KeyNet is the
+check before shipping it.
+
+### Tried and dropped
+- A stronger shoulder-position prior in the family ranking (the decoded shoulder sits 0.025 bh
+  behind the detected step on renders, sd 0.020) would separate Arrow from Schlage 6-pin, but on
+  the worn BSides key the detected shoulder is itself about 0.05 bh off, and automatic decoding
+  there fell from 9 to 0 of 9.
+
+## 19. Where real photos fail, stamped codes and two photos (December 1)
+
+All numbers below use locator v5 and reader v9 with the cached traced edges in `runs/analysis/l5r9`
+on the workstation. Decoder variants were compared with `train/bench_decoder.py` (every variant on
+the same edges; the render sets use the first 8 renders of each type of `dev18`, `dev_tilt` and
+`dev_hand`, 366 photos after the MACS filter).
+
+### The search is not the problem on real photos
+`train/truth_fit.py` refits the true bitting to the traced edge of each labelled web development
+photo. Every miss had the true bitting fitting the edge worse than the decoded one, so the exact
+search finds the best fit; the errors come from the traced edge, the datum, or the spec. On the
+web test set 37% of cuts read too deep against 16% too shallow, and a third of the misses were
+every cut one step deep (`51415` read `62526`, `45125` read `46236`); KeyNet, which the reader was
+fine-tuned on, is balanced (1.5% against 1.0%). `train/datum_report.py` shows why: for those photos
+the true bitting needs the uncut top of the blade 0.03 to 0.14 bh higher, relative to the cut roots,
+than the catalog blade height puts it, while correct reads need no offset.
+
+### Letting the measured top replace the spec top: a real-photo gain, a render loss
+`MCAP` caps the ideal edge at the measured uncut height instead of the spec's blade top, so the
+codes are tied only to the blade back and the spacing scale; `MCAP_MAX` uses the higher of the two.
+On the web development photos and BSides together, type-given accuracy rose from 45% to 61% and
+BSides from 5 to 8 of 9. On the 366 balanced renders, built exactly to the catalog, it fell from
+95.1% to 83.1%: the plateau past the shoulder is the anchor that pins the depths, and the cap
+removes it. Not adopted. A taller-than-catalog blank is real on some keys; a fix has to keep the
+anchor unless the data clearly asks for a taller top (for example a small grid of tops with a
+penalty), and has to be judged on renders and real photos together.
+
+### The tip taper looked like a missed cut
+On the handheld Schlage photo that read as Yale 5-pin, SC1 fitted the edge best (raw error 0.0068
+against 0.0123), but a fixed 0.03 penalty for an "unexplained dip" past the last cut moved it to
+sixth: the tip taper of that key has a short flat step. With the dip check off (`DIP_CHECK`), exact
+accuracy was unchanged on KeyNet (368), the web development photos, BSides and the 366 renders;
+three tilted renders that were already wrong changed type. On the 366 renders, 296 results were
+high confidence and 293 of those were right (99.0%). The check that needs a dip and a rise
+(`_extra_cut`) stays. The photo now reads SC1 with high confidence; on the held-out web test set
+the decoder still reads 8 of 34 exactly automatic and 10 of 34 with the type given, and every
+high-confidence result on the real sets (7) is right.
+
+### Test-time shifts
+Averaging the reader over four half-pixel crop shifts on every read improved the web development
+photos (type given 41% to 50%) and BSides (5 to 6 of 9), gained one render (automatic 90.7% to
+91.0%) and lost one KeyNet photo (96.7% to 96.5%), at four times the reader cost in the browser; on
+the final read only it changed nothing on renders or web photos and lost the same KeyNet photo.
+Not used; `LD_TTA=1` or `LD_TTA=final` in `train/pipeline.py` turns either on for experiments.
+
+### Stamped codes
+Precut and factory keys often carry their bitting stamped on the head: on KeyNet the reverse side of
+every key shows it. `train/stamp_data.py` cuts the head out of the photo in the canonical key frame,
+`train/stamp_ocr.py` reads digit strings with PaddleOCR's PP-OCRv4 models (through RapidOCR, ONNX,
+Apache-2.0), and `train/stamp_check.py` accepts a string only if it is a valid bitting for the key
+type and fits the traced edge within 0.003 of the best decode. On the 184 KeyNet validation keys
+the off-the-shelf reader found the stamp on enough reverse photos that 146 were accepted, 145 of
+them right, and exact accuracy over all 368 photos rose from 96.7% to 97.6% (reverse side 95.1% to
+96.7%); no stamp was accepted on an unstamped side. The app does the same in the browser
+(`web/src/lib/stamp.ts`) and marks such a result high confidence. Brand words embossed on the head
+were not read by the same models (section on family recognition above), so the stamp is used for
+the code, not the key type.
+
+### Two photos
+On KeyNet both sides gave the same type and code for 173 of 184 keys, and all 173 were exact; for 10
+of the 11 others one side was right. The app now marks agreement between two different photos high
+confidence (the same file twice is rejected) and, below high confidence, leads with the photo of
+the other side.
+
+### Still open
+- American Lock (`AM`, `AM5`) photos fail on every source; the measured first cut sits about 0.84
+  spacings from the shoulder against 1.26 in the catalog, and the project history describes the
+  official table as tip stop while the catalog models a shoulder stop. The public references found
+  do not settle it.
+- Remaining non-American misses on the web development photos are first or last cuts one step off
+  (shoulder and tip regions), a thumb over the blade back, and Arrow 6-pin taken for Schlage 6-pin.
+- Real labelled photos exist for five key types. Showing 99% for a type at 95% confidence takes
+  about 300 independent keys of that type, photographed the intended way, with no misses (the
+  one-sided lower bound for n of n is 0.05^(1/n)); 59 of 59 only shows 95%.
+
+## 20. A smaller reader, distilled (December 2)
+
+Readers up to v9 were trained on sheared affine crops while the pipeline reads straight crops
+(`crop_affine(..., ortho=True)`). `train_reader.py --ortho` now trains on straight crops.
+
+Reader v10 (v9 fine-tuned 5,000 steps with `--ortho`) read all 9 BSides sizes and one more KeyNet
+photo, but held-out web test photos fell from 10 to 7 of 34 type given and tilted renders lost
+1.5 points automatic. It was not shipped.
+
+Reader s1 is a student: ConvNeXt-Nano (ImageNet-12k) with the decoder at half width, trained 20,000
+steps on the v9 data with straight crops and a loss toward reader v9's outline on every pixel
+(`--teacher`). The fp16 ONNX file is 33 MB against 65 MB, and one read takes 0.14 s against 0.32 s
+on four CPU threads. Against v9 with locator v5 and the same decoder (`results/l5s1_*.txt`):
+
+- KeyNet: 96.7% to 98.4% exact, no wrong high-confidence reads (one before).
+- BSides: 5 to 9 of 9 sizes, all high confidence.
+- Web development photos: 36.4% to 45.5% automatic, 40.9% to 45.5% type given; one wrong
+  high-confidence read (Kwikset taken for Weiser 5-pin).
+- Held-out web test photos: 29.4% to 26.5% type given (10 to 9 of 34); the losses are Kwikset
+  keys read one step deep.
+- Renders: dev18 99.0% to 99.3% given, handheld 80.9% to 81.5%, tilted 94.8% both.
+- High-confidence reads over all these sets: 22 wrong of 1,664 (v9) and 28 of 1,667 (s1).
+
+In the browser, a 4,000 px handheld photo decodes in 6.3 s instead of 9.0 s on a desktop CPU
+without a GPU, and the models are ready in under a second once cached. Reader s1 ships.
+
+`bench_decoder.py` keyed rows by photo name, so two caches of the same photos (two readers)
+overwrote each other; rows are now keyed by cache, and `--rows DIR` writes them per set.
+
+
+## 21. Taller blanks, American Lock and a label swap (December 2)
+
+Of the 56 web photos (development and held-out test, reader s1), 19 read exactly with the type
+given. Of the 37 misses, 17 are American Lock, 12 read every cut about one step deep (or all but
+one), 3 are not located, and the rest are badly misaligned.
+
+### Label swap
+`SC1_87527_src02` decoded exactly as 52864, the code of the other key on the same Bill Graydon
+slide. The slide shows the deep first cut on the key captioned 87527: the two crops had been
+saved under each other's names. They were swapped back (`data/real_web/README.md`); with the
+correct labels the held-out test reads 10 of 34 exactly with the type given (was 9).
+
+### A grid of blade tops
+`TOPS` and `TOP_PRIOR` (`train/decode.py`, `web/src/lib/options.ts`) let the exact search choose
+the uncut top from a few heights above the catalog value, each costing `TOP_PRIOR * (top - 1)^2`.
+With tops 1.0, 1.04 and 1.08:
+
+- `TOP_PRIOR` 1.0: held-out web test 10 to 13 of 34 type given (Kwikset and American Lock keys
+  that read one step deep), with no photo lost on the development photos, BSides, KeyNet (368) or
+  315 renders across all types.
+- `TOP_PRIOR` 0.5 and 0.3 gain one or two more web photos but lose renders and KeyNet photos.
+
+The browser decoder matches Python on 58 of 60 cases with the grid on; the two differences are a
+wrong type chosen automatically at low confidence, with codes one step apart (a near tie in the
+same scale ambiguity). The grid triples the cost of every exact fit, and a handheld photo took
+12.8 s instead of 6.3 s in the browser. It is off by default until it is cheaper, for example by
+using it only around the final alignment.
+
+### American Lock
+American Lock's service manual gives the catalog's values: first cut .156 in from the shoulder,
+spacing .125 in, roots from .284 in in .0156 in steps. So the spec is not what fails. The misses
+are either one step deep everywhere (the top grid fixes two) or read cuts 1 and 2 as shallow,
+which is the long uncut neck of the newer 1100 blanks taken for cuts. Widening the shoulder search
+to plus or minus 0.24 blade heights for the American types changed no result. Modelling the neck
+needs a measured length from keys in hand.
+
+## 22. Speed, and learned against classical edges (December 2)
+
+On four desktop cores without a GPU, a handheld photo took about 12 s in the browser: matching key
+types 5 to 7 s, the locator about 2 s, three reader passes to straighten the blade 2.5 s, the final
+read 0.7 s and the stamped-code reader 0.8 s.
+
+### Matching
+Settings compared on KeyNet, the web photos, BSides and 275 renders (`train/bench_decoder.py`, which
+now reports seconds per photo):
+
+- Refining 4 coarse minima instead of 8 (`DP_TOPN`): no photo lost, one KeyNet photo and one render
+  gained, about 35% less time. Adopted.
+- Fitting every second crop column (`DP_COL_STRIDE` 2): every real photo unchanged, one tilted
+  render of 275 lost, about 45% less time. Adopted. Every third column lost a web photo.
+- Fewer pattern-search iterations, full search for 3 types instead of 6, or a coarser datum offset
+  grid each lost a photo somewhere and were not adopted.
+- The stamped-code reader now runs while the types are matched (the stamp is only needed at the
+  end).
+
+Together, matching is about three times faster. With the same CPU load on four cores, a photo took
+about 14 s instead of 21 s, with the same codes. The browser decoder agrees with Python on 58 of 60
+cases; the two differences are low-confidence wrong-type readings with codes one step apart.
+
+### Smaller locator and fewer reader passes
+A ConvNeXt-Nano locator with a half-width decoder, distilled from locator v5 on the render sets
+(`train_locator.py --teacher`), halves locating time and download size and is as good on renders,
+but reads KeyNet 93.8% (from 98.6%) and the web development photos 36% (from 45%). One straightening
+pass instead of two loses 2.4 points on KeyNet and two held-out web photos. Neither ships. A
+locator student would need real, unlabelled photos for its distillation.
+
+### Classical edges
+`train/classical_edges.py` keeps the learned locator's straightened crop and replaces only the
+reader with classical edge tracing, then decodes with the same exact search. On 40 renders the
+reader's top edge is within 3 crop px of the true outline on every photo; GrabCut with gradient
+snapping on 68%, Canny on 62% (missing 23% of blade columns), and a smoothed strongest-gradient path
+on 25% (it follows the milled keyway grooves). A depth step is 7 to 12 crop px, and exact codes need
+the edge within about 2 px everywhere:
+
+- GrabCut with snapping: KeyNet 6.5% exact (type given), web photos 4.5% and 11.8%, BSides 0 of 9,
+  clean renders 21%.
+- Canny: web photos 23% and 0%, BSides 0 of 9, clean renders 38%.
+- The reader on the same renders: 97%.
+
+Backgrounds, shadows, grooves and the bevel all produce edges as strong as the bitting edge; the
+learned outline is what makes the exact decoder usable.
+
+### WebAssembly
+On a phone (WebGPU, 8 cores) a photo took 89.5 s, 66 s of it matching key types. Profiling the
+browser decoder put 93% of matching in one function, the Viterbi pass for one alignment. It now
+runs in WebAssembly with 128-bit SIMD over the datum grid (`web/wasm/dpcore.c`), written to do the
+same floating-point operations in the same order as the JavaScript (no fused multiply-add), so all
+26 checked photos decode identically, to the last bit of every score. Matching is about 3 times
+faster; on four desktop cores a photo now takes about 7 s, of which matching is 1.1 to 1.4 s and
+the two models 5.6 s. Three depth-scale values instead of five (18% faster) and a coarser
+alignment grid (40% faster) each lost photos and were not used.
+
+### Phones
+Measured on the phones themselves over adb (`web/scripts/phone.mjs`), live site with `?debug`:
+
+- Pixel 7 Pro (Tensor G2, Mali GPU): 7 to 9 s per photo after model shaders are compiled at load
+  (locate 1.4 to 1.7 s, three straightening reads 2.0 to 2.4 s, final read 0.7 s, matching and the
+  stamped-code reader 2.5 to 3 s in parallel). On the CPU (`?wasm`) about 15 s, so WebGPU is right.
+- Pixel 10 Pro XL (Tensor G5, Imagination PowerVR D-series GPU): about 21 s per photo. One run of the
+  locator takes 2.8 to 3.0 s and of the reader 2.2 s on its GPU at full clock (1094 MHz), about
+  three times the Pixel 7 Pro; channels-last layout makes no difference and full fp16 arithmetic
+  saves only 20 to 25%. The CPU path is no faster (and matching, the same WebAssembly on both phones,
+  is 1.5 times slower than on the Pixel 7 Pro). Before a restart this phone was 42% busy at idle
+  (AppSearch's protected VM, `crosvm_isolated_storage_service_vm`, at 54% of a core, and
+  `system_server` at 43%) with 6.5 GB swapped out; after a restart it idled at 9 to 23% but a photo
+  still took 21 s. The cause was Chrome's "JavaScript optimization & security" setting, set to
+  "Sites are slower but more secure": with V8's optimizing compilers off, a simple loop ran 9 to 45
+  times slower than optimized code, and WebAssembly (the matcher, and ONNX Runtime, which also drives
+  the GPU) runs on the baseline compiler only. Allowing the optimizer for this site restores the
+  speed; the app cannot change it.
+

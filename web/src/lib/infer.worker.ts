@@ -1,0 +1,294 @@
+/// <reference lib="webworker" />
+// Runs the full decode pipeline off the main thread.
+import * as ort from 'onnxruntime-web/webgpu';
+import { bladeHeights, edges, farFaceOffset, type Decode } from './decode';
+import {
+  type Affine, type Pt, CH, CW, LOC_SIZE, LOC_STRIDE, XS, applyAffine, bhToCrop, cropAffine, invertAffine,
+  letterboxAffine,
+} from './geometry';
+import { type RGBAImage, bitmapToImage, letterbox, toTensor, warpCrop } from './image';
+import { StampReader, type StampCandidate, headCrop } from './stamp';
+
+export interface PipelineResult {
+  width: number; height: number;
+  landmarks: Pt[]; landmarkScores: number[];
+  M: Affine; crop: RGBAImage; prob: Float32Array;
+  top: Float64Array; bot: Float64Array; decodes: Decode[];
+  timings: Record<string, number>; backend: string; pxPerBh: number;
+  farOffset: number | null; // far-face offset (bh) from a two-face reader: long-axis tilt; null if unmeasured
+  stamp: StampCandidate[]; // digit strings read on the key head (checked against the edge when decoding)
+}
+
+let locator: ort.InferenceSession | null = null;
+let reader: ort.InferenceSession | null = null;
+let backend = 'wasm';
+const initTimings: Record<string, number> = {};
+const stampReader = new StampReader();
+
+async function init(base: string, forceWasm = false) {
+  ort.env.wasm.wasmPaths = `${base}ort/`;
+  const hasGPU = !forceWasm && typeof navigator !== 'undefined' && 'gpu' in navigator && !!(await (navigator as any).gpu?.requestAdapter?.());
+  const providers = hasGPU ? ['webgpu', 'wasm'] : ['wasm'];
+  backend = hasGPU ? 'webgpu' : 'wasm';
+  const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all' };
+  const progress = (name: string) => (p: number) => postMessage({ type: 'progress', name, p });
+  const [locBuf, readBuf] = await Promise.all([
+    fetchWithProgress(`${base}models/locator.onnx`, progress('locator')),
+    fetchWithProgress(`${base}models/reader.onnx`, progress('reader')),
+  ]);
+  let t = performance.now();
+  locator = await ort.InferenceSession.create(locBuf, opts);
+  reader = await ort.InferenceSession.create(readBuf, opts);
+  initTimings.sessions = performance.now() - t;
+  // One run of each model on a blank input compiles the GPU shaders now, while the photo is being
+  // taken, instead of during the first decode.
+  t = performance.now();
+  await locator.run({ input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
+  await reader.run({ input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
+  initTimings.warmup = performance.now() - t;
+  // The stamped-code reader is optional: it loads after the decoder is ready, and a photo read
+  // before it finishes (or if it fails to load) is decoded without it.
+  void Promise.all([fetchWithProgress(`${base}models/stamp_det.onnx`, () => {}), fetchWithProgress(`${base}models/stamp_rec.onnx`, () => {})])
+    .then(([det, rec]) => stampReader.load(det, rec, opts))
+    .catch(() => {});
+}
+
+async function fetchWithProgress(url: string, onp: (p: number) => void): Promise<Uint8Array> {
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`Failed to load ${url}`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    if (total) onp(got / total);
+  }
+  const out = new Uint8Array(got);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  onp(1);
+  return out;
+}
+
+function sigmoid(x: number) { return 1 / (1 + Math.exp(-x)); }
+
+async function locateOnce(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[] }> {
+  const A = letterboxAffine(img.width, img.height);
+  const x = letterbox(img, A);
+  const out = await locator!.run({ input: new ort.Tensor('float32', toTensor(x), [1, 3, LOC_SIZE, LOC_SIZE]) });
+  const hm = out[locator!.outputNames[0]].data as Float32Array;
+  const S = LOC_SIZE / LOC_STRIDE;
+  const K = hm.length / (S * S);
+  const Ainv = invertAffine(A);
+  const pts: Pt[] = [], scores: number[] = [];
+  for (let k = 0; k < K; k++) {
+    const off = k * S * S;
+    let bi = 0;
+    for (let i = 1; i < S * S; i++) if (hm[off + i] > hm[off + bi]) bi = i;
+    const y0 = Math.floor(bi / S), x0 = bi % S;
+    let sw = 0, sx = 0, sy = 0;
+    for (let y = Math.max(y0 - 2, 0); y < Math.min(y0 + 3, S); y++) {
+      for (let x = Math.max(x0 - 2, 0); x < Math.min(x0 + 3, S); x++) {
+        const w = sigmoid(hm[off + y * S + x]);
+        sw += w; sx += w * x; sy += w * y;
+      }
+    }
+    pts.push(applyAffine(Ainv, (sx / sw) * LOC_STRIDE, (sy / sw) * LOC_STRIDE));
+    scores.push(sigmoid(hm[off + bi]));
+  }
+  return { pts, scores };
+}
+
+function cropRGBA(img: RGBAImage, x0: number, y0: number, x1: number, y1: number): RGBAImage {
+  const cw = x1 - x0, ch = y1 - y0;
+  const data = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    const src = ((y0 + y) * img.width + x0) * 4;
+    data.set(img.data.subarray(src, src + cw * 4), y * cw * 4);
+  }
+  return { data, width: cw, height: ch };
+}
+
+async function locate(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[] }> {
+  const first = await locateOnce(img);
+  const { pts, scores } = first;
+  const w = img.width, h = img.height;
+  const s = LOC_SIZE / Math.max(w, h);
+  const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const span = Math.max(dist(pts[0], pts[2]), dist(pts[1], pts[3]));
+  const min3 = Math.min(scores[0], scores[1], scores[2]);
+  if (Math.max(...scores) >= 0.35 && (min3 < 0.75 || span * s < 180)) {
+    const good = pts.filter((_, i) => scores[i] >= 0.35);
+    const cx = good.reduce((a, p) => a + p[0], 0) / good.length;
+    const cy = good.reduce((a, p) => a + p[1], 0) / good.length;
+    const half = Math.floor(Math.max(1.4 * Math.max(span, dist(pts[0], pts[3])), 0.25 * Math.min(w, h)));
+    const x0 = Math.max(0, Math.floor(cx - half)), y0 = Math.max(0, Math.floor(cy - half));
+    const x1 = Math.min(w, Math.floor(cx + half)), y1 = Math.min(h, Math.floor(cy + half));
+    if (x1 - x0 >= 64 && y1 - y0 >= 64 && (x1 - x0 < 0.85 * w || y1 - y0 < 0.85 * h)) {
+      const second = await locateOnce(cropRGBA(img, x0, y0, x1, y1));
+      if (Math.min(second.scores[0], second.scores[1], second.scores[2]) > min3) {
+        return { pts: second.pts.map(([x, y]) => [x + x0, y + y0] as Pt), scores: second.scores };
+      }
+    }
+  }
+  return first;
+}
+
+const READ_SCALE = 0.55;
+// Locator peak scores below this mean there is no key blade in the photo.
+const MIN_LANDMARK_SCORE = 0.52;
+
+// Optional test-time averaging of the final read over four half-pixel crop shifts (train/pipeline.py
+// LD_TTA=final). Off, as in the Python pipeline: neutral on renders and web photos, one photo worse on
+// KeyNet (96.5% against 96.7%).
+const FINAL_TTA = false;
+const TTA_SHIFTS: [number, number][] = [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5]];
+
+/** p(u, v) = q(u - du, v - dv) for du, dv in {0, 0.5}, edge-replicated (cv2.warpAffine of the shift). */
+function unshift(q: Float32Array, du: number, dv: number): Float32Array {
+  if (!du && !dv) return q;
+  const out = new Float32Array(q.length);
+  for (let v = 0; v < CH; v++) {
+    const v0 = dv ? Math.max(v - 1, 0) : v;
+    for (let u = 0; u < CW; u++) {
+      const u0 = du ? Math.max(u - 1, 0) : u;
+      const a = q[v * CW + u], b = q[v * CW + u0], c = q[v0 * CW + u], d = q[v0 * CW + u0];
+      out[v * CW + u] = du && dv ? (a + b + c + d) / 4 : du ? (a + b) / 2 : (a + c) / 2;
+    }
+  }
+  return out;
+}
+
+async function readOnce(img: RGBAImage, M: Affine, target: number): Promise<{ crop: RGBAImage; prob: Float32Array; far: Float32Array | null }> {
+  const crop = warpCrop(img, M, target);
+  const out = await reader!.run({ input: new ort.Tensor('float32', toTensor(crop), [1, 3, CH, CW]) });
+  const logits = out[reader!.outputNames[0]].data as Float32Array;
+  // Channel 0: near-face outline. A two-face reader adds channel 1: the far face, whose offset
+  // measures the key's tilt about its long axis.
+  const n = CH * CW;
+  const prob = new Float32Array(n);
+  for (let i = 0; i < n; i++) prob[i] = sigmoid(logits[i]);
+  let far: Float32Array | null = null;
+  if (logits.length >= 2 * n) {
+    far = new Float32Array(n);
+    for (let i = 0; i < n; i++) far[i] = sigmoid(logits[n + i]);
+  }
+  return { crop, prob, far };
+}
+
+async function read(img: RGBAImage, M: Affine, target = 1.0, tta = false): Promise<{ crop: RGBAImage; prob: Float32Array; far: Float32Array | null }> {
+  if (!tta) return readOnce(img, M, target);
+  const n = CH * CW;
+  const prob = new Float32Array(n);
+  let far: Float32Array | null = null;
+  let crop: RGBAImage | null = null;
+  for (const [du, dv] of TTA_SHIFTS) {
+    // Shift the sampling by (du, dv) crop px, then shift the prediction back.
+    const Ms: Affine = [M[0], M[1], M[2] + M[0] * du + M[1] * dv, M[3], M[4], M[5] + M[3] * du + M[4] * dv];
+    const r = await readOnce(img, Ms, target);
+    if (!du && !dv) crop = r.crop;
+    const p = unshift(r.prob, du, dv);
+    for (let i = 0; i < n; i++) prob[i] += p[i] / TTA_SHIFTS.length;
+    if (r.far) {
+      far ??= new Float32Array(n);
+      const q = unshift(r.far, du, dv);
+      for (let i = 0; i < n; i++) far[i] += q[i] / TTA_SHIFTS.length;
+    }
+  }
+  return { crop: crop!, prob, far };
+}
+
+function refine(M: Affine, prob: Float32Array): Affine | null {
+  const { top, bot } = edges(prob);
+  const bh = bladeHeights(top, bot);
+  if (!bh) return null;
+  const [a, b] = bh.line;
+  const H0 = bh.H0;
+  const n = Math.hypot(1, a);
+  const d: Pt = [1 / n, a / n];
+  const nn: Pt = [-d[1], d[0]];
+  const sb: Pt = [bh.xsh, a * bh.xsh + b];
+  const sh: Pt = [sb[0] + H0 * nn[0], sb[1] + H0 * nn[1]];
+  const bt: Pt = [sb[0] + 2.5 * d[0], sb[1] + 2.5 * d[1]];
+  const toImg = (p: Pt) => { const [u, v] = bhToCrop(p[0], p[1]); return applyAffine(M, u, v); };
+  return cropAffine(toImg(sb), toImg(sh), toImg(bt));
+}
+
+async function run(bmp: ImageBitmap, id: number): Promise<PipelineResult> {
+  const t: Record<string, number> = {};
+  let t0 = performance.now();
+  const stage = (name: string) => postMessage({ type: 'stage', name });
+  stage('find');
+  const img = bitmapToImage(bmp);
+  t.load = performance.now() - t0;
+  t0 = performance.now();
+  const { pts, scores } = await locate(img);
+  t.locate = performance.now() - t0;
+  t0 = performance.now();
+  if (Math.min(scores[0], scores[1], scores[2]) < MIN_LANDMARK_SCORE) {
+    const empty = new Float64Array(CW).fill(NaN);
+    return { width: img.width, height: img.height, landmarks: pts, landmarkScores: scores, M: cropAffine(pts[1], pts[0], pts[2]),
+      crop: { data: new Uint8ClampedArray(CW * CH * 4), width: CW, height: CH }, prob: new Float32Array(CW * CH),
+      top: empty, bot: empty, decodes: [], timings: t, backend, pxPerBh: 0, farOffset: null, stamp: [] };
+  }
+  let M = cropAffine(pts[1], pts[0], pts[2]);
+  stage('straighten');
+  let { crop, prob } = await read(img, M, 1.0);
+  for (let i = 0; i < 2; i++) {
+    const M2 = refine(M, prob);
+    if (!M2) break;
+    M = M2;
+    ({ crop, prob } = await read(img, M));
+  }
+  t.read = performance.now() - t0;
+  t0 = performance.now();
+  stage('read');
+  // Final read at 0.55 source px per crop px (about 99 per blade height): sharp real photos read more
+  // reliably than at full resolution (see SCALES in train/pipeline.py). Decoding, the exact
+  // per-family search, runs in the client's decoder pool.
+  const srcScale = Math.sqrt(Math.abs(M[0] * M[4] - M[1] * M[3]));
+  const fin = await read(img, M, READ_SCALE, FINAL_TTA);
+  ({ crop, prob } = fin);
+  const { top, bot } = edges(prob);
+  let farOffset: number | null = null;
+  if (fin.far) {
+    const f = edges(fin.far);
+    farOffset = farFaceOffset(top, bot, f.top, f.bot);
+  }
+  const pxPerBh = 180 * Math.min(srcScale, READ_SCALE); // effective source px per blade height
+  t.read2 = performance.now() - t0;
+  t0 = performance.now();
+  // The client starts matching key types on these edges while the stamped code is read below.
+  postMessage({ type: 'edges', id, top, bot, pxPerBh, farOffset });
+  let stamp: StampCandidate[] = [];
+  if (stampReader.ready) {
+    try { stamp = await stampReader.read(headCrop(img, M)); } catch { stamp = []; }
+  }
+  t.stamp = performance.now() - t0;
+  return { width: img.width, height: img.height, landmarks: pts, landmarkScores: scores, M, crop, prob, top, bot,
+    decodes: [], timings: t, backend, pxPerBh, farOffset, stamp };
+}
+
+let ready: Promise<void> | null = null;
+self.onmessage = async (e: MessageEvent) => {
+  const msg = e.data;
+  try {
+    if (msg.type === 'init') {
+      ready = init(msg.base, !!msg.forceWasm);
+      await ready;
+      postMessage({ type: 'ready', backend, initTimings });
+    } else if (msg.type === 'run') {
+      await ready;
+      const res = await run(msg.bitmap, msg.id);
+      postMessage({ type: 'result', id: msg.id, result: res });
+    }
+  } catch (err: any) {
+    postMessage({ type: 'error', id: msg.id, message: String(err?.message ?? err) });
+  }
+};
+
+export { XS };

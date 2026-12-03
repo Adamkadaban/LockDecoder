@@ -1,0 +1,22 @@
+// Headless smoke test: load the app, decode a photo, screenshot each state.
+import { chromium } from 'playwright';
+const url = process.argv[2] ?? 'http://localhost:5180/';
+const photo = process.argv[3];
+const out = process.argv[4] ?? `${(await import('node:os')).tmpdir()}/smoke`;
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+const logs = [];
+page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
+page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));
+await page.goto(url);
+await page.screenshot({ path: `${out}_empty.png`, fullPage: true });
+await page.waitForSelector('.status[data-ready="true"]', { state: 'attached', timeout: 180000 });
+const t0 = Date.now();
+await page.setInputFiles('input[type=file]', photo);
+await page.waitForSelector('.code, .problem', { timeout: 180000 });
+console.log('decode ms', Date.now() - t0);
+await page.waitForTimeout(800);
+await page.screenshot({ path: `${out}_result.png`, fullPage: true });
+console.log(await page.evaluate(() => document.querySelector('.code')?.textContent?.replace(/[▲▼\s]/g, '') ?? document.querySelector('.problem h1')?.textContent));
+console.log(logs.filter((l) => !l.includes('[vite]')).slice(0, 12).join('\n'));
+await browser.close();

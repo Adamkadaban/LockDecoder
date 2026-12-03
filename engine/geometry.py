@@ -1,0 +1,125 @@
+"""2D key outline generation (pure Python, shapely). Units: mm, key frame (see specs.py)."""
+import math
+import random
+
+import numpy as np
+from shapely.affinity import scale as shp_scale, translate
+from shapely.geometry import Point, Polygon, box
+from shapely.ops import unary_union
+
+from specs import Family, TIP_END
+
+
+def random_bitting(f: Family, rng: random.Random):
+    b = [rng.choice(f.depths)]
+    while len(b) < f.pins:
+        d = rng.choice(f.depths)
+        if abs(d - b[-1]) <= f.macs:
+            b.append(d)
+    return b
+
+
+def top_edge(f: Family, bitting, x, blade_len=None):
+    """Bitting-edge height above the blade back at x (mm from shoulder), ideal cutter."""
+    slope = 1.0 / math.tan(math.radians(f.cutter_angle / 2))
+    y = f.blade_h
+    for i, code in enumerate(bitting):
+        r = f.root_height(code)
+        y = min(y, r + max(0.0, abs(x - f.cut_x(i, blade_len)) - f.flat / 2) * slope)
+    return y
+
+
+def blade_polygon(f: Family, bitting, blade_len, tip_style):
+    H, L = f.blade_h, blade_len
+    lo, hi = TIP_END
+    slope = 1.0 / math.tan(math.radians(f.cutter_angle / 2))
+    last = f.cut_x(f.pins - 1, L)
+    # The tip ramp descends from the bitting edge to the tip end face.
+    tip_top = hi * H
+    ramp_dx = (H - tip_top) / max(slope, 0.6)
+    x_ramp = max(last + f.flat / 2 + 0.2, L - ramp_dx)
+    xs = np.linspace(0.0, x_ramp, 900)
+    pts = [(x, top_edge(f, bitting, x, L)) for x in xs]
+    y_at_ramp = pts[-1][1]
+    pts.append((L, min(tip_top, y_at_ramp)))
+    if tip_style == "round":
+        pts.append((L, lo * H))
+        pts.append((L - 1.0, 0.0))
+    else:
+        pts.append((L, lo * H))
+        pts.append((L - 0.6, 0.0))
+    return Polygon([(0.0, 0.0)] + pts)
+
+
+def head_polygon(f: Family, style, rng: random.Random):
+    """Head (bow) shape on the x<0 side. Returns (polygon, hole_center)."""
+    H = f.blade_h
+    cy = H / 2
+    neck_len = rng.uniform(2.0, 3.5)
+    neck = box(-neck_len - 4.0, -rng.uniform(0.3, 1.0), 0.0, H + rng.uniform(0.8, 1.6))
+    if style == "schlage":
+        w = rng.uniform(20, 23)
+        x0 = -neck_len - rng.uniform(14, 17)
+        body = box(x0, cy - w / 2, -neck_len, cy + w / 2).buffer(1.0, join_style=1)
+        wing_x = rng.uniform(0.35, 0.6)
+        wx0 = x0 + (-neck_len - x0) * wing_x
+        wings = box(wx0 - 2.5, cy - w / 2 - 1.6, wx0 + 2.5, cy + w / 2 + 1.6).buffer(0.4, join_style=1)
+        bow = Polygon([(x0 + 1, cy - 6.5), (x0 - 7.5, cy - 3.5), (x0 - 7.5, cy + 3.5), (x0 + 1, cy + 6.5)]).buffer(1.5, join_style=1)
+        shape = unary_union([body, wings, bow])
+        hole = (x0 - 3.5, cy)
+    elif style == "kwikset":
+        w = rng.uniform(22, 25)
+        x0 = -neck_len - rng.uniform(17, 20)
+        body = Point(0, 0).buffer(1.0, 96)
+        body = shp_scale(body, (-neck_len - x0) / 2, w / 2)
+        body = translate(body, (x0 + (-neck_len)) / 2, cy)
+        flat = box(x0 - 1, cy - w / 2 - 1, -neck_len, cy + w / 2 + 1).intersection(
+            box(x0 + 2.0, cy - w / 2, -neck_len, cy + w / 2))
+        shape = unary_union([body, flat.buffer(1.5, join_style=1).intersection(body.buffer(0.8))])
+        hole = (x0 + 4.0, cy)
+    elif style == "round":
+        r = rng.uniform(9, 13)
+        shape = Point(-neck_len - r + 0.5, cy).buffer(r, 96)
+        hole = (-neck_len - 2 * r + 4.5, cy)
+    elif style == "rect":
+        w, l = rng.uniform(16, 26), rng.uniform(15, 24)
+        shape = box(-neck_len - l, cy - w / 2, -neck_len + 0.5, cy + w / 2).buffer(rng.uniform(1, 5), join_style=1)
+        hole = (-neck_len - l + 4.0, cy)
+    else:  # "blob": smoothed random polygon
+        n = rng.randint(5, 9)
+        r0 = rng.uniform(9, 13)
+        c = (-neck_len - r0, cy)
+        pts = [(c[0] + r0 * rng.uniform(0.75, 1.2) * math.cos(2 * math.pi * k / n),
+                c[1] + r0 * rng.uniform(0.75, 1.2) * math.sin(2 * math.pi * k / n)) for k in range(n)]
+        shape = Polygon(pts).buffer(rng.uniform(1.5, 3.5), join_style=1)
+        hole = (c[0] - r0 * 0.55, cy)
+    head = unary_union([shape, neck])
+    return head, hole
+
+
+def key_outline(f: Family, bitting, rng: random.Random, head_style=None, wear=0.0):
+    blade_len = f.blade_len + rng.uniform(-0.7, 0.7)
+    if f.stop != "tip":
+        blade_len = max(blade_len, f.cut_x(f.pins - 1) + f.flat / 2 + 1.5)
+    tip_style = rng.choice(["round", "sharp"])
+    head_style = head_style or rng.choice(["schlage", "kwikset", "round", "rect", "blob"])
+    blade = blade_polygon(f, bitting, blade_len, tip_style)
+    head, hole_c = head_polygon(f, head_style, rng)
+    # Head must not intrude past the shoulder (x>0).
+    head = head.intersection(box(-200, -200, 0.0, 200))
+    outline = unary_union([blade, head])
+    hole_r = rng.uniform(1.8, 2.8)
+    if head_style == "schlage":
+        hx, hy = hole_c
+        hole_poly = Polygon([(hx + 2.2, hy - 3.2), (hx - 2.2, hy - 1.6), (hx - 2.2, hy + 1.6), (hx + 2.2, hy + 3.2)]).buffer(0.5, join_style=1)
+    else:
+        hole_poly = Point(*hole_c).buffer(hole_r, 48)
+    outline = outline.difference(hole_poly)
+    if wear > 0:
+        # Morphological opening then closing rounds both peaks and roots.
+        outline = outline.buffer(-wear, join_style=1).buffer(wear, join_style=1)
+        outline = outline.buffer(wear * 0.6, join_style=1).buffer(-wear * 0.6, join_style=1)
+    if outline.geom_type != "Polygon":
+        outline = max(outline.geoms, key=lambda g: g.area)
+    return outline, dict(blade_len=blade_len, tip_style=tip_style, head_style=head_style,
+                         wear=wear, hole=(hole_c[0], hole_c[1], hole_r))

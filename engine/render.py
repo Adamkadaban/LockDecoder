@@ -1,0 +1,807 @@
+"""Blender scene engine: renders photoreal keys with exact geometric labels.
+
+Run with the bpy venv:  .venv-blender/bin/python engine/render.py OUT_DIR START COUNT
+Each image gets OUT_DIR/NNNNNNN.jpg and OUT_DIR/NNNNNNN.json.
+"""
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+import bpy
+import numpy as np
+from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Euler, Matrix, Vector
+from shapely.affinity import scale as shp_scale
+from shapely.geometry import Polygon, box
+
+sys.path.insert(0, str(Path(__file__).parent))
+from geometry import key_outline, random_bitting  # noqa: E402
+from specs import FAMILIES, FAMILY_NAMES, FAMILY_WEIGHTS, landmarks, random_family  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+import os
+# ASSET_DIR=data/assets_test renders with the held-out HDRIs and textures (engine/fetch_assets.py).
+ASSETS = Path(os.environ.get("ASSET_DIR", ROOT / "data" / "assets"))
+HDRIS = sorted((ASSETS / "hdri").glob("*.hdr"))
+TEXTURES = sorted((ASSETS / "tex").glob("*_diff.jpg"))
+MM = 0.001
+# RENDER_PRESET=clear: the intended use case, a sharp, roughly head-on phone photo of a catalog key
+# with the key filling much of the frame. Used for evaluation only.
+import os
+CLEAR = os.environ.get("RENDER_PRESET") == "clear"
+FAMILY_CYCLE = os.environ.get("FAMILY_CYCLE") == "1"
+# Family order for FAMILY_CYCLE: the original 12, then catalog additions (or FAMILIES=SC1,KW1,...).
+CYCLE = os.environ["FAMILIES"].split(",") if os.environ.get("FAMILIES") else \
+    list(FAMILY_WEIGHTS) + [f for f in FAMILY_NAMES if f not in FAMILY_WEIGHTS]
+# Clear-preset camera ranges, overridable for harder handheld benchmarks (e.g. TILT_MAX=15).
+TILT_MAX = float(os.environ.get("TILT_MAX", 6))
+# Relative weight of coloured (anodised or painted) keys among metal finishes; 6 in training.
+COLOR_WEIGHT = float(os.environ.get("COLOR_WEIGHT", 6))
+SPAN_MIN = float(os.environ.get("SPAN_MIN", 0.5))
+TILT_MIN = float(os.environ.get("TILT_MIN", 0))
+# TILT_AXIS=long: the camera tilts about the key's long axis (a key held by its bow and rolled), the
+# handheld case where the far face and side wall become visible. Default: random azimuth.
+TILT_AXIS = os.environ.get("TILT_AXIS", "")
+# HANDHELD=1: the key is often lifted off the surface (held in the air, background out of focus),
+# fingertips hold the head and sometimes lie across the blade back, tilt is uniform in
+# [TILT_MIN, TILT_MAX]. Labels are amodal, so occluded outline stays labelled.
+HANDHELD = os.environ.get("HANDHELD") == "1"
+# PLATED: fraction of keys with a dark coating (black nickel, paint) and bright milled grooves and cuts.
+PLATED = float(os.environ.get("PLATED", 0.0))
+LENS = os.environ.get("LENS", "")  # e.g. "22,30": phone main camera range (35 mm equivalent)
+
+
+# ---------------------------------------------------------------- utilities
+def setup_render(rng, res):
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = "OPTIX"
+    prefs.get_devices()
+    for d in prefs.devices:
+        d.use = d.type == "OPTIX"
+    sc.cycles.device = "GPU"
+    sc.cycles.samples = rng.choice([24, 32, 48])
+    sc.cycles.use_denoising = True
+    sc.cycles.denoiser = "OPTIX"
+    sc.cycles.max_bounces = 6
+    sc.render.resolution_x, sc.render.resolution_y = res
+    sc.render.image_settings.file_format = "JPEG"
+    sc.render.image_settings.quality = rng.randint(80, 96)
+    sc.view_settings.view_transform = rng.choice(["AgX", "AgX", "Filmic", "Standard"])
+    sc.view_settings.exposure = rng.uniform(-1.0, 0.3)
+    return sc
+
+
+def node_mat(name):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    return mat, mat.node_tree.nodes, mat.node_tree.links, mat.node_tree.nodes["Principled BSDF"]
+
+
+def metal_material(rng, name="metal", kind=None):
+    mat, nodes, links, b = node_mat(name)
+    kind = kind or rng.choices(["brass", "nickel", "steel", "gold", "copper", "color"], [45, 30, 8, 7, 4, COLOR_WEIGHT])[0]
+    base = {
+        "brass": (rng.uniform(0.75, 0.92), rng.uniform(0.55, 0.70), rng.uniform(0.25, 0.40)),
+        "nickel": (rng.uniform(0.70, 0.82),) * 3,
+        "steel": (rng.uniform(0.55, 0.68),) * 3,
+        "gold": (0.95, rng.uniform(0.72, 0.80), rng.uniform(0.35, 0.45)),
+        "copper": (0.85, 0.50, 0.35),
+        "color": tuple(rng.uniform(0.1, 0.9) for _ in range(3)),
+    }[kind]
+    b.inputs["Base Color"].default_value = (*base, 1)
+    b.inputs["Metallic"].default_value = 1.0 if kind != "color" else rng.uniform(0.6, 1.0)
+    rough = rng.uniform(0.08, 0.38)
+    # Roughness variation and grime from noise.
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = rng.uniform(200, 3000)
+    noise.inputs["Detail"].default_value = 8
+    ramp = nodes.new("ShaderNodeMapRange")
+    ramp.inputs["To Min"].default_value = rough * 0.7
+    ramp.inputs["To Max"].default_value = min(1.0, rough * 1.5)
+    links.new(noise.outputs["Fac"], ramp.inputs["Value"])
+    links.new(ramp.outputs["Result"], b.inputs["Roughness"])
+    # Brushed / scratched micro-surface.
+    scratch = nodes.new("ShaderNodeTexNoise")
+    scratch.inputs["Scale"].default_value = rng.uniform(800, 4000)
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (1, rng.uniform(20, 120), 1)
+    coord = nodes.new("ShaderNodeTexCoord")
+    links.new(coord.outputs["Object"], mapping.inputs["Vector"])
+    links.new(mapping.outputs["Vector"], scratch.inputs["Vector"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = rng.uniform(0.0, 0.04)
+    bump.inputs["Distance"].default_value = 0.00002
+    links.new(scratch.outputs["Fac"], bump.inputs["Height"])
+    # Low-frequency undulation: real key faces are not optically flat.
+    wave = nodes.new("ShaderNodeTexNoise")
+    wave.inputs["Scale"].default_value = rng.uniform(0.02, 0.08)
+    wave.inputs["Detail"].default_value = 0
+    links.new(coord.outputs["Object"], wave.inputs["Vector"])
+    bump2 = nodes.new("ShaderNodeBump")
+    bump2.inputs["Strength"].default_value = rng.choice([0.0, rng.uniform(0.0, 0.03), rng.uniform(0.02, 0.07)])
+    bump2.inputs["Distance"].default_value = 0.05
+    links.new(wave.outputs["Fac"], bump2.inputs["Height"])
+    links.new(bump.outputs["Normal"], bump2.inputs["Normal"])
+    links.new(bump2.outputs["Normal"], b.inputs["Normal"])
+    if rng.random() < 0.4:  # tarnish / dirt
+        dirt = nodes.new("ShaderNodeTexNoise")
+        dirt.inputs["Scale"].default_value = rng.uniform(100, 800)
+        mix = nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.inputs["Factor"].default_value = rng.uniform(0.1, 0.45)
+        mix.inputs["A"].default_value = (*base, 1)
+        mix.inputs["B"].default_value = (base[0] * 0.35, base[1] * 0.32, base[2] * 0.28, 1)
+        mult = nodes.new("ShaderNodeMath")
+        mult.operation = "MULTIPLY"
+        mult.inputs[1].default_value = rng.uniform(0.2, 0.6)
+        links.new(dirt.outputs["Fac"], mult.inputs[0])
+        links.new(mult.outputs["Value"], mix.inputs["Factor"])
+        links.new(mix.outputs["Result"], b.inputs["Base Color"])
+    return mat
+
+
+def plastic_material(rng):
+    mat, nodes, links, b = node_mat("plastic")
+    b.inputs["Base Color"].default_value = (*[rng.random() ** 1.5 for _ in range(3)], 1)
+    b.inputs["Roughness"].default_value = rng.uniform(0.25, 0.7)
+    return mat
+
+
+def skin_material(rng):
+    mat, nodes, links, b = node_mat("skin")
+    tone = rng.uniform(0.25, 1.0)
+    b.inputs["Base Color"].default_value = (0.8 * tone, 0.55 * tone, 0.42 * tone, 1)
+    b.inputs["Roughness"].default_value = rng.uniform(0.4, 0.6)
+    b.inputs["Subsurface Weight"].default_value = 0.3
+    b.inputs["Subsurface Radius"].default_value = (0.004, 0.002, 0.001)
+    return mat
+
+
+# ------------------------------------------------------------------- key mesh
+def poly_to_object(poly, name, thickness, z_center=0.0):
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions = "2D"
+    cu.fill_mode = "BOTH"
+    cu.extrude = thickness / 2
+    for ring in [poly.exterior, *poly.interiors]:
+        pts = list(ring.coords)[:-1]
+        sp = cu.splines.new("POLY")
+        sp.points.add(len(pts) - 1)
+        for p, (x, y) in zip(sp.points, pts):
+            p.co = (x, y, z_center, 1)
+        sp.use_cyclic_u = True
+    obj = bpy.data.objects.new(name, cu)
+    bpy.context.collection.objects.link(obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.convert(target="MESH")
+    obj = bpy.context.active_object
+    obj.data.materials.clear()
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def groove_cutter(rng, x0, x1, y0, y1, z_face, face, depth, kind=None):
+    """Prism along x whose (y, z) cross-section is a V, trapezoid, rounded channel or edge rabbet."""
+    import bmesh
+    kind = kind or rng.choice(["V", "trap", "round"])
+    w = y1 - y0
+    ym = (y0 + y1) / 2
+    eps = 0.3  # extend above the face so the cut is clean
+    if kind == "V":
+        sec = [(y0, eps), (ym, -depth), (y1, eps)]
+    elif kind == "trap":
+        inset = w * rng.uniform(0.15, 0.35)
+        sec = [(y0, eps), (y0 + inset, -depth), (y1 - inset, -depth), (y1, eps)]
+    elif kind == "rabbet":
+        wall = rng.uniform(0.0, 0.25)  # slightly sloped step wall
+        sec = [(y0, eps), (y0, -depth), (y1, -depth), (y1 + wall, eps)]
+    else:
+        sec = [(y0, eps)] + [(ym - w / 2 * math.cos(a), -depth * math.sin(a)) for a in np.linspace(0.15, math.pi - 0.15, 12)] + [(y1, eps)]
+    sec = [(y, z_face + face * z) for y, z in sec]
+    bm = bmesh.new()
+    a = [bm.verts.new((x0, y, z)) for y, z in sec]
+    b = [bm.verts.new((x1, y, z)) for y, z in sec]
+    n = len(sec)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new([a[i], a[j], b[j], b[i]])
+    bm.faces.new(list(reversed(a)))
+    bm.faces.new(b)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("groove")
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new("groove", me)
+    bpy.context.collection.objects.link(obj)
+    return obj
+
+
+def chamfer_bitting_edge(obj, f, blade_len, rng):
+    """Chamfer the bitting edge on one face (or both), as left by deburring after cutting.
+
+    The visible face-plane edge then sits inside the true outline; labels stay on the outline.
+    """
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    t = f.thickness
+    faces = [rng.choice([1, -1])] if rng.random() < 0.75 else [1, -1]
+    edges = []
+    for e in bm.edges:
+        v0, v1 = e.verts
+        if len(e.link_faces) != 2:
+            continue
+        zs = (v0.co.z, v1.co.z)
+        on_face = [fz for fz in faces if all(abs(z - fz * t / 2) < 1e-3 for z in zs)]
+        if not on_face:
+            continue
+        if not all(0.2 < v.co.x < blade_len - 0.3 and v.co.y > 0.35 * f.blade_h for v in (v0, v1)):
+            continue
+        ns = [abs(fc.normal.z) for fc in e.link_faces]
+        if min(ns) < 0.3 and max(ns) > 0.9:  # between the face plane and the cut side wall
+            edges.append(e)
+    if edges:
+        w = rng.uniform(0.15, 0.6)
+        bmesh.ops.bevel(bm, geom=edges, offset=w, offset_type="OFFSET", segments=1, profile=0.5,
+                        affect="EDGES", clamp_overlap=True)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
+def coating_material(rng):
+    """Black nickel, paint or anodising over the blank: dark, from satin to glossy."""
+    mat, nodes, links, b = node_mat("coat")
+    v = rng.uniform(0.015, 0.09)
+    tint = (v, v, v) if rng.random() < 0.6 else tuple(v * rng.uniform(0.6, 3.0) for _ in range(3))
+    b.inputs["Base Color"].default_value = (*tint, 1)
+    b.inputs["Metallic"].default_value = rng.uniform(0.2, 1.0)
+    b.inputs["Roughness"].default_value = rng.uniform(0.15, 0.55)
+    return mat
+
+
+def milled_faces(obj, f, blade_len):
+    """Face indices cut through the coating: keyway grooves and ledges, chamfers, and the bitting
+    edge below the uncut blade (cut flanks and roots). Faces on the original blank stay coated."""
+    t, H = f.thickness, f.blade_h
+    out = []
+    for p in obj.data.polygons:
+        c, n = p.center, p.normal
+        if abs(n.z) > 0.9 and abs(abs(c.z) - t / 2) < 0.02:
+            continue  # original face plane
+        if abs(n.z) < 0.3 and abs(c.z) < 0.1 * t:  # full-thickness outline wall
+            if 0.2 < c.x < blade_len and 0.25 * H < c.y < 0.97 * H:
+                out.append(p.index)  # cut flanks and roots
+            continue
+        out.append(p.index)  # grooves, rabbets, chamfers
+    return out
+
+
+def make_key(f, bitting, rng, mat, wear, head_style=None, plated=False):
+    poly, meta = key_outline(f, bitting, rng, head_style=head_style, wear=wear)
+    obj = poly_to_object(poly, "key", f.thickness)
+    t = f.thickness
+    grooves = []
+    for (y0, y1, face, depth) in f.grooves:
+        # Real keyways vary widely: jitter position and width so catalog families are not memorised.
+        c = (y0 + y1) / 2 + rng.uniform(-0.6, 0.6)
+        w = (y1 - y0) * rng.uniform(0.7, 1.7)
+        grooves.append((c - w / 2, c + w / 2, face, min(depth * rng.uniform(0.8, 1.3), 0.42 * t), None))
+    # Stepped ledges (rabbets) along the blade back, as on Schlage-style keyways.
+    if rng.random() < 0.6:
+        face = rng.choice([1, -1])
+        grooves.append((-1.0, rng.uniform(0.4, 1.9), face, rng.uniform(0.2, 0.42) * t, "rabbet"))
+        if rng.random() < 0.35:
+            grooves.append((-1.0, rng.uniform(0.4, 1.9), -face, rng.uniform(0.2, 0.42) * t, "rabbet"))
+    for (y0, y1, face, depth, kind) in grooves:
+        x0 = -2.5 + rng.uniform(0, 1.5)
+        x1 = meta["blade_len"] + 3
+        c = groove_cutter(rng, x0, x1, y0, y1, face * t / 2, face, depth, kind)
+        mod = obj.modifiers.new("groove", "BOOLEAN")
+        mod.object = c
+        mod.operation = "DIFFERENCE"
+        mod.solver = "MANIFOLD"
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        bpy.data.objects.remove(c)
+    if rng.random() < 0.5:
+        chamfer_bitting_edge(obj, f, meta["blade_len"], rng)
+    bev = obj.modifiers.new("bevel", "BEVEL")
+    bev.width = rng.uniform(0.05, 0.18)
+    bev.segments = 2
+    bev.limit_method = "ANGLE"
+    obj.data.materials.clear()
+    if plated:
+        # Plated keys: the coating covers the blank, milling exposes bright metal underneath.
+        obj.data.materials.append(coating_material(rng))
+        obj.data.materials.append(metal_material(rng, "bare", kind=rng.choice(["nickel", "steel", "brass"])))
+        milled = set(milled_faces(obj, f, meta["blade_len"]))
+        for poly_face in obj.data.polygons:
+            poly_face.material_index = 1 if poly_face.index in milled else 0
+        mat = obj.data.materials[0]
+    else:
+        obj.data.materials.append(mat)
+        for poly_face in obj.data.polygons:
+            poly_face.material_index = 0
+    if rng.random() < 0.6:
+        head_region = poly.intersection(box(-200, -200, -4.0, 200))
+        if not head_region.is_empty:
+            c = head_region.representative_point()
+            for face in ([1, -1] if rng.random() < 0.5 else [rng.choice([1, -1])]):
+                bpy.ops.object.text_add()
+                tx = bpy.context.active_object
+                tx.data.body = rng.choice(["SCHLAGE", "KWIKSET", "DO NOT DUPLICATE", "USA", "WEISER", "ILCO", "HY-KO",
+                                           "".join(rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ0123456789") for _ in range(rng.randint(3, 8)))])
+                tx.data.size = rng.uniform(1.6, 3.2)
+                tx.data.extrude = rng.uniform(0.02, 0.06)
+                tx.data.align_x = "CENTER"
+                tx.data.align_y = "CENTER"
+                tx.location = (c.x, c.y, face * t / 2)
+                tx.rotation_euler = (0 if face > 0 else math.pi, 0, rng.choice([0, math.pi / 2, -math.pi / 2]) + rng.uniform(-0.1, 0.1))
+                bpy.ops.object.convert(target="MESH")
+                tx = bpy.context.active_object
+                tx.data.materials.clear()
+                tx.data.materials.append(mat)
+                tx.parent = obj
+        bpy.context.view_layer.objects.active = obj
+    cap = None
+    if rng.random() < 0.15:
+        head = poly.intersection(box(-200, -200, -rng.uniform(2.5, 4.0), 200))
+        if not head.is_empty and head.geom_type == "Polygon":
+            head = head.buffer(rng.uniform(0.5, 1.5), join_style=1)
+            cap = poly_to_object(head, "cap", t + rng.uniform(1.5, 4.0))
+            cap.data.materials.append(plastic_material(rng))
+            cap.parent = obj
+    return obj, poly, meta
+
+
+# ------------------------------------------------------------------- scene
+def background(rng):
+    bpy.ops.mesh.primitive_plane_add(size=3.0, location=(0, 0, 0))
+    plane = bpy.context.active_object
+    mat, nodes, links, b = node_mat("bg")
+    mode = rng.choices(["texture", "paper", "noise"], [65, 20, 15])[0]
+    if mode == "texture" and TEXTURES:
+        tex_path = rng.choice(TEXTURES)
+        tex = nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.load(str(tex_path))
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = (rng.uniform(2, 15),) * 3
+        mapping.inputs["Rotation"].default_value[2] = rng.uniform(0, math.pi)
+        coord = nodes.new("ShaderNodeTexCoord")
+        links.new(coord.outputs["UV"], mapping.inputs["Vector"])
+        links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+        hsv = nodes.new("ShaderNodeHueSaturation")
+        hsv.inputs["Hue"].default_value = rng.uniform(0.4, 0.6) if rng.random() < 0.3 else 0.5
+        hsv.inputs["Value"].default_value = rng.uniform(0.6, 1.4)
+        links.new(tex.outputs["Color"], hsv.inputs["Color"])
+        links.new(hsv.outputs["Color"], b.inputs["Base Color"])
+        rough_path = Path(str(tex_path).replace("_diff.jpg", "_rough.jpg"))
+        if rough_path.exists():
+            rt = nodes.new("ShaderNodeTexImage")
+            rt.image = bpy.data.images.load(str(rough_path))
+            rt.image.colorspace_settings.name = "Non-Color"
+            links.new(mapping.outputs["Vector"], rt.inputs["Vector"])
+            links.new(rt.outputs["Color"], b.inputs["Roughness"])
+        b.inputs["Base Color"].default_value = (0.5, 0.5, 0.5, 1)
+    elif mode == "paper":
+        v = rng.uniform(0.55, 0.95)
+        tint = [v * rng.uniform(0.92, 1.0) for _ in range(3)]
+        b.inputs["Base Color"].default_value = (*tint, 1)
+        b.inputs["Roughness"].default_value = rng.uniform(0.6, 1.0)
+    else:
+        noise = nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = rng.uniform(5, 400)
+        ramp = nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color = (*[rng.random() for _ in range(3)], 1)
+        ramp.color_ramp.elements[1].color = (*[rng.random() for _ in range(3)], 1)
+        links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+        b.inputs["Roughness"].default_value = rng.uniform(0.3, 1.0)
+    plane.data.materials.append(mat)
+    return plane, mode
+
+
+def world(rng):
+    w = bpy.data.worlds.new("w")
+    bpy.context.scene.world = w
+    w.use_nodes = True
+    nt = w.node_tree
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    env.image = bpy.data.images.load(str(rng.choice(HDRIS)))
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping.inputs["Rotation"].default_value[2] = rng.uniform(0, 2 * math.pi)
+    nt.links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
+    bgn = nt.nodes["Background"]
+    bgn.inputs["Strength"].default_value = rng.uniform(0.3, 1.3)
+    nt.links.new(env.outputs["Color"], bgn.inputs["Color"])
+
+
+def add_light(rng, kind, location, energy, size):
+    ld = bpy.data.lights.new(kind, kind)
+    ld.energy = energy
+    if kind == "AREA":
+        ld.size = size
+    else:
+        ld.shadow_soft_size = size
+    lo = bpy.data.objects.new(kind, ld)
+    lo.location = location
+    bpy.context.collection.objects.link(lo)
+    return lo
+
+
+def look_at(obj, target):
+    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat("-Z", "Y").to_euler()
+
+
+# ------------------------------------------------------------------- render
+def face_homography(sc, cam, key, z_face):
+    """3x3 H mapping key-frame mm (x, y) on the plane z=z_face to image pixels."""
+    W, Hh = sc.render.resolution_x, sc.render.resolution_y
+    src, dst = [], []
+    for x in (-10, 0, 10, 20, 30):
+        for y in (-5, 0, 5, 10):
+            co = world_to_camera_view(sc, cam, key.matrix_world @ Vector((x, y, z_face)))
+            src.append((x, y))
+            dst.append((co.x * W, (1 - co.y) * Hh))
+    A = []
+    for (x, y), (u, v) in zip(src, dst):
+        A.append([-x, -y, -1, 0, 0, 0, u * x, u * y, u])
+        A.append([0, 0, 0, -x, -y, -1, v * x, v * y, v])
+    _, _, vt = np.linalg.svd(np.asarray(A))
+    Hm = vt[-1].reshape(3, 3)
+    return (Hm / Hm[2, 2]).tolist(), max(abs(co.z) for co in [world_to_camera_view(sc, cam, key.matrix_world @ Vector((0, 0, z_face)))])
+
+
+def apply_h(Hm, x, y):
+    Hm = np.asarray(Hm)
+    p = Hm @ np.array([x, y, 1.0])
+    return p[:2] / p[2]
+
+
+def auto_expose(sc, H_vis, poly, out_dir, target=0.82):
+    """Phone-style auto-exposure: render a small, fast preview and set exposure so the 97th
+    percentile of luminance inside the key outline lands at `target` (just under clipping)."""
+    from PIL import Image, ImageDraw
+    pct, samples, fmt = sc.render.resolution_percentage, sc.cycles.samples, sc.render.image_settings.file_format
+    sc.render.resolution_percentage = 20
+    sc.cycles.samples = 8
+    sc.render.image_settings.file_format = "PNG"
+    tmp = out_dir / f"_preview_{os.getpid()}.png"
+    for _ in range(3):
+        sc.render.filepath = str(tmp)
+        bpy.ops.render.render(write_still=True)
+        im = np.asarray(Image.open(tmp).convert("RGB"), np.float32) / 255.0
+        f = im.shape[1] / sc.render.resolution_x
+        mask = Image.new("L", (im.shape[1], im.shape[0]), 0)
+        pts = [tuple(apply_h(H_vis, x, y) * f) for x, y in poly.exterior.coords]
+        ImageDraw.Draw(mask).polygon(pts, fill=255)
+        m = np.asarray(mask) > 0
+        if m.sum() < 20:
+            break
+        lum = (0.2126 * im[..., 0] + 0.7152 * im[..., 1] + 0.0722 * im[..., 2])[m]
+        p97 = float(np.percentile(lum, 97))
+        if 0.72 < p97 < 0.9:
+            break
+        # View transforms are roughly logarithmic near the top; step exposure in stops.
+        step = np.log2(target / max(p97, 0.02))
+        if p97 >= 0.99:
+            step = -1.5
+        sc.view_settings.exposure = float(np.clip(sc.view_settings.exposure + step, -6, 4))
+    tmp.unlink(missing_ok=True)
+    sc.render.resolution_percentage, sc.cycles.samples = pct, samples
+    sc.render.image_settings.file_format = fmt
+
+
+def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
+    rng = random.Random(seed)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    portrait = rng.random() < 0.5
+    res = (1080, 1440) if portrait else (1440, 1080)
+    if CLEAR:
+        res = (2250, 3000) if portrait else (3000, 2250)
+    sc = setup_render(rng, res)
+
+    if FAMILY_CYCLE:  # balanced benchmarks: scene k gets catalog family k mod len(CYCLE)
+        fam = FAMILIES[CYCLE[(idx // n_views) % len(CYCLE)]]
+    elif CLEAR:
+        fam = FAMILIES[rng.choices(list(FAMILY_WEIGHTS), list(FAMILY_WEIGHTS.values()))[0]]
+    elif rng.random() < 0.5:
+        fam = FAMILIES[rng.choices(list(FAMILY_WEIGHTS), list(FAMILY_WEIGHTS.values()))[0]]
+    else:
+        fam = random_family(rng)
+    bitting = random_bitting(fam, rng)
+    wear = rng.choice([0.0, 0.0, rng.uniform(0.03, 0.12), rng.uniform(0.1, 0.3)])
+    head_style = None
+    if fam.name != "RANDOM" and rng.random() < 0.5:
+        head_style = "schlage" if fam.name.startswith("SC") else "kwikset"
+    plated = random.Random(seed * 31 + 7).random() < PLATED  # own stream: other draws unchanged
+    key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
+    flipped = rng.random() < 0.5
+    t = fam.thickness
+    plane, bg_mode = background(rng)
+    world(rng)
+
+    # Key lies on the surface; slight rocking from head thickness or debris.
+    rock = (rng.gauss(0, 1.5), rng.gauss(0, 1.5)) if rng.random() < 0.5 else (0.0, 0.0)
+    key.rotation_euler = Euler((math.pi * flipped + math.radians(rock[0]), math.radians(rock[1]),
+                                rng.uniform(0, 2 * math.pi)))
+    key.scale = (MM, MM, MM)
+    lift = rng.uniform(0.03, 0.25) if HANDHELD and rng.random() < 0.6 else 0.0
+    key.location = (0, 0, (t / 2 + 0.05) * MM + lift)
+    bpy.context.view_layer.update()
+
+    if rng.random() < 0.35:  # key ring through the bow hole
+        hx, hy, hr = meta["hole"]
+        bpy.ops.mesh.primitive_torus_add(major_radius=rng.uniform(8, 14) * MM, minor_radius=rng.uniform(0.5, 0.9) * MM)
+        ring = bpy.context.active_object
+        major = ring.dimensions.x / 2
+        ring.rotation_euler = (math.radians(rng.uniform(15, 40)), 0, key.rotation_euler.z + math.pi / 2)
+        ring.location = key.matrix_world @ Vector((hx - hr * 0.3, hy, 0))
+        ring.location += (key.matrix_world.to_3x3().normalized() @ Vector((-1, 0, 0))) * major * 0.9
+        ring.location.z = major * 0.35
+        ring.data.materials.append(metal_material(rng, "ring"))
+
+    def world_poly(obj, local_poly):
+        m = obj.matrix_world
+        return Polygon([tuple((m @ Vector((x, y, 0)))[:2]) for x, y in local_poly.exterior.coords])
+
+    bpy.context.view_layer.update()
+    blade_zone = world_poly(key, box(-3, -3, meta["blade_len"] + 2, fam.blade_h + 3)).buffer(2 * MM)
+    distractors = []
+    for _ in range(rng.choices([0, 1, 2, 3], [45, 30, 15, 10])[0]):
+        f2 = FAMILIES[rng.choice(list(FAMILIES))] if rng.random() < 0.5 else random_family(rng)
+        k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m2"), 0.0)
+        k2.scale = (MM, MM, MM)
+        for _try in range(10):
+            ang = rng.uniform(0, 2 * math.pi)
+            r = rng.uniform(25, 70) * MM
+            k2.location = (r * math.cos(ang), r * math.sin(ang), (f2.thickness / 2 + 0.05) * MM)
+            k2.rotation_euler = (math.pi * (rng.random() < 0.5), 0, rng.uniform(0, 2 * math.pi))
+            bpy.context.view_layer.update()
+            if not world_poly(k2, poly2).intersects(blade_zone):
+                distractors.append(k2)
+                break
+        else:
+            for ch in list(k2.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(k2)
+
+    fingers = 0
+    if (not CLEAR and rng.random() < 0.2) or (HANDHELD and rng.random() < 0.7):  # a fingertip on the head
+        skin = skin_material(rng)
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=48, ring_count=24)
+        fo = bpy.context.active_object
+        bpy.ops.object.shade_smooth()
+        fo.scale = (rng.uniform(7, 9) * MM, rng.uniform(30, 45) * MM, rng.uniform(6, 8) * MM)
+        # Clear of the shoulder by more than the parallax of the fingertip's top under camera tilt.
+        hx = -(fo.scale.x / MM + rng.uniform(4, 12))
+        fo.location = key.matrix_world @ Vector((hx, fam.blade_h / 2 + rng.uniform(-8, 8), 0))
+        fo.location.z = lift + rng.uniform(4, 7) * MM
+        # Long axis across the key so the finger stays on the head, clear of the blade.
+        fo.rotation_euler = (0, 0, key.rotation_euler.z + rng.uniform(-0.35, 0.35))
+        fo.data.materials.append(skin)
+        fingers += 1
+    finger_back = False
+    if HANDHELD and rng.random() < 0.2:  # a fingertip against the blade back (the bitting edge stays clear)
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=48, ring_count=24)
+        fb = bpy.context.active_object
+        bpy.ops.object.shade_smooth()
+        fb.scale = (rng.uniform(6, 8) * MM, rng.uniform(25, 40) * MM, rng.uniform(3.0, 3.5) * MM)
+        bx = rng.uniform(2, meta["blade_len"] * 0.6)
+        # A thumb against the back edge in the key's plane, overlapping the blade by up to 1.8 mm (real
+        # handheld photos): at 35 degrees of tilt its top (3.5 mm above the key) projects 2.5 mm
+        # further, still below the deepest cut roots (about 4.9 mm above the back).
+        fb.location = key.matrix_world @ Vector((bx, -(fb.scale.x / MM - rng.uniform(0, 1.8)), 0))
+        fb.location.z = lift + rng.uniform(-1, 1) * MM
+        # Long axis along the blade, below its back: covers the back edge, not the cuts.
+        fb.rotation_euler = (0, 0, key.rotation_euler.z + math.pi / 2 + rng.uniform(-0.25, 0.25))
+        fb.data.materials.append(skin_material(rng))
+        fingers += 1
+        finger_back = True
+
+    laminate = rng.random() < 0.07 and not CLEAR
+    if laminate:
+        bpy.ops.mesh.primitive_plane_add(size=0.12, location=(0, 0, (t + 0.4) * MM))
+        lam = bpy.context.active_object
+        mat, nodes, links, b = node_mat("laminate")
+        b.inputs["Transmission Weight"].default_value = 1.0
+        b.inputs["Roughness"].default_value = rng.uniform(0.0, 0.15)
+        b.inputs["IOR"].default_value = 1.5
+        lam.data.materials.append(mat)
+
+    labels = []
+    env_map = [n for n in bpy.context.scene.world.node_tree.nodes if n.bl_idname == "ShaderNodeMapping"][0]
+    env_bg = bpy.context.scene.world.node_tree.nodes["Background"]
+    for v in range(n_views):
+        before = set(bpy.data.objects)
+
+        def cleanup():
+            for o in list(bpy.data.objects):
+                if o not in before:
+                    bpy.data.objects.remove(o)
+
+        env_map.inputs["Rotation"].default_value[2] = rng.uniform(0, 2 * math.pi)
+        env_bg.inputs["Strength"].default_value = rng.uniform(0.3, 1.3)
+        sc.view_settings.exposure = rng.uniform(-1.0, 0.3)
+        # Camera: phone-like.
+        cam_data = bpy.data.cameras.new("cam")
+        cam_data.lens = rng.choice([rng.uniform(22, 30), rng.uniform(22, 30), rng.uniform(40, 75)])
+        if LENS:
+            lo_, hi_ = map(float, LENS.split(","))
+            cam_data.lens = rng.uniform(lo_, hi_)
+        cam_data.sensor_width = 36
+        cam_data.clip_start = 0.005
+        cam = bpy.data.objects.new("cam", cam_data)
+        bpy.context.collection.objects.link(cam)
+        sc.camera = cam
+        key_len_mm = meta["blade_len"] + 25
+        tilt_deg = rng.uniform(TILT_MIN, TILT_MAX) if (CLEAR or HANDHELD) else 32 * rng.random() ** 1.6
+        target_local = Vector((rng.uniform(-8, meta["blade_len"] * 0.8), fam.blade_h / 2 + rng.uniform(-4, 4), 0))
+        target = key.matrix_world @ target_local
+        target.z = lift
+        span = rng.uniform(SPAN_MIN, 0.9) if CLEAR else rng.uniform(0.3, 0.92)  # key length / frame long side
+        fov_long = 36.0  # mm of sensor along the long side
+        dist = (key_len_mm * MM / span) * cam_data.lens / fov_long
+        az = rng.uniform(0, 2 * math.pi)
+        if TILT_AXIS == "long":
+            az = key.rotation_euler.z + math.pi / 2 + rng.choice([0.0, math.pi]) + rng.uniform(-0.3, 0.3)
+        tilt = math.radians(tilt_deg)
+        cam.location = target + Vector((math.sin(tilt) * math.cos(az), math.sin(tilt) * math.sin(az), math.cos(tilt))) * dist
+        look_at(cam, target)
+        cam.rotation_euler.rotate_axis("Z", rng.uniform(0, 2 * math.pi))
+        if HANDHELD and lift > 0:  # phone-like depth of field: key sharp, background softer
+            cam_data.dof.use_dof = True
+            cam_data.dof.focus_distance = dist
+            cam_data.dof.aperture_fstop = rng.uniform(4, 11)
+        elif not CLEAR and rng.random() < 0.6:
+            cam_data.dof.use_dof = True
+            cam_data.dof.focus_distance = dist * rng.uniform(0.97, 1.03)
+            cam_data.dof.aperture_fstop = rng.uniform(4, 22)
+
+        if rng.random() < 0.5:
+            p = target + Vector((rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), rng.uniform(0.3, 0.8)))
+            lo = add_light(rng, "AREA", p, rng.uniform(3, 30), rng.uniform(0.05, 0.6))
+            look_at(lo, target)
+        r = rng.random()
+        if r < 0.5:  # broad ceiling panel or window overhead, mirrored by the flat metal faces
+            ld = bpy.data.lights.new("panel", "AREA")
+            ld.shape = "RECTANGLE"
+            ld.size, ld.size_y = rng.uniform(0.3, 1.5), rng.uniform(0.2, 1.0)
+            ld.energy = rng.uniform(8, 120)
+            lo = bpy.data.objects.new("panel", ld)
+            bpy.context.collection.objects.link(lo)
+            lo.location = target + Vector((rng.uniform(-0.7, 0.7), rng.uniform(-0.7, 0.7), rng.uniform(1.0, 2.2)))
+            lo.rotation_euler = (rng.gauss(0, 0.15), rng.gauss(0, 0.15), rng.uniform(0, math.pi))
+        elif r < 0.8:  # small light near the mirror direction: highlight streaks
+            p = cam.location + Vector((rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), rng.uniform(0.2, 1.2)))
+            lo = add_light(rng, "AREA", p, rng.uniform(0.5, 12), rng.uniform(0.03, 0.4))
+            look_at(lo, target)
+        if rng.random() < 0.12:  # phone flash next to the lens
+            add_light(rng, "POINT", cam.location + cam.matrix_world.to_3x3() @ Vector((0.01, 0.0, 0)),
+                      rng.uniform(0.05, 0.5), 0.002)
+        if rng.random() < 0.35:  # the photographer and phone above the key, seen in reflections
+            bpy.ops.mesh.primitive_circle_add(vertices=48, radius=rng.uniform(0.04, 0.25), fill_type="NGON")
+            occ = bpy.context.active_object
+            occ.location = cam.location + Vector((rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), rng.uniform(0.05, 0.3)))
+            mat, nodes, links, b = node_mat("occluder")
+            g = rng.uniform(0.01, 0.15)
+            b.inputs["Base Color"].default_value = (g * rng.uniform(0.7, 1.3), g, g * rng.uniform(0.7, 1.3), 1)
+            b.inputs["Roughness"].default_value = 0.9
+            occ.data.materials.append(mat)
+            occ.visible_camera = False
+        bpy.context.view_layer.update()
+
+        z_vis = -t / 2 if flipped else t / 2
+        H_vis, _ = face_homography(sc, cam, key, z_vis)
+        H_hid, _ = face_homography(sc, cam, key, -z_vis)
+        H_mid, _ = face_homography(sc, cam, key, 0.0)
+        W, Hh = res
+        # Reject frames where the blade is not fully inside the image with margin.
+        corners = [apply_h(H_vis, x, y) for x in (-2.0, meta["blade_len"] + 0.5) for y in (-0.5, fam.blade_h + 0.5)]
+        inside = all(20 < u < W - 20 and 20 < v < Hh - 20 for u, v in corners)
+        if not inside:
+            cleanup()
+            continue
+        # Approximate pixels per mm along the blade.
+        a, b2 = apply_h(H_vis, 0, 0), apply_h(H_vis, meta["blade_len"], 0)
+        px_per_mm = float(np.linalg.norm(b2 - a) / meta["blade_len"])
+        cam_dir = (cam.matrix_world.to_3x3() @ Vector((0, 0, -1))).normalized()
+        view_tilt = math.degrees(math.acos(abs(cam_dir.z)))
+
+        vidx = idx + v
+        ae = random.Random(seed * 7919 + v)  # own stream: does not shift the scene's other draws
+        if CLEAR:
+            auto_expose(sc, H_vis, poly, out_dir)
+        elif HANDHELD and ae.random() < 0.85:  # phones auto-expose; keep some badly exposed shots
+            auto_expose(sc, H_vis, poly, out_dir, target=ae.uniform(0.62, 0.9))
+        sc.render.filepath = str(out_dir / f"{vidx:07d}.jpg")
+        t0 = time.time()
+        bpy.ops.render.render(write_still=True)
+        label = dict(
+            seed=seed, family=fam.name, bitting=bitting, flipped=flipped, wear=wear,
+            blade_len=meta["blade_len"], head_style=meta["head_style"], tip_style=meta["tip_style"],
+            H_vis=H_vis, H_hid=H_hid, H_mid=H_mid, width=W, height=Hh, px_per_mm=px_per_mm,
+            view_tilt=view_tilt, bg=bg_mode, distractors=len(distractors), fingers=fingers, finger_back=finger_back, lift=lift, plated=plated,
+            laminate=laminate, lens=cam_data.lens, render_s=time.time() - t0,
+            outline=[list(map(float, p)) for p in poly.exterior.coords],
+            spec=dict(stop=fam.stop, pins=fam.pins, first_cut=fam.first_cut, spacing=fam.spacing, root0=fam.root0,
+                      increment=fam.increment, depths=list(fam.depths), cutter_angle=fam.cutter_angle,
+                      flat=fam.flat, blade_h=fam.blade_h, thickness=fam.thickness),
+            landmarks=landmarks(fam, meta["blade_len"]),
+            roots=[(fam.cut_x(i, meta["blade_len"]), fam.root_height(c)) for i, c in enumerate(bitting)],
+        stop=fam.stop,
+        )
+        label["scene_idx"] = idx
+        (out_dir / f"{vidx:07d}.json").write_text(json.dumps(label))
+        labels.append(label)
+        cleanup()
+    return labels
+
+
+_libc = None
+
+
+def release_heap():
+    """Return freed heap to the OS. Blender's multithreaded mesh operations (booleans, bevel) leave
+    freed memory in glibc's per-thread arenas; without this RSS grows by 10-20 MB per scene (measured:
+    a key-building loop grew 296 MB in 150 iterations, 32 MB with malloc_trim, 21 MB with
+    MALLOC_ARENA_MAX=1). Python-level allocations do not grow."""
+    global _libc
+    try:
+        import ctypes
+        _libc = _libc or ctypes.CDLL("libc.so.6")
+        _libc.malloc_trim(0)
+    except OSError:
+        pass
+
+
+def main():
+    out_dir = Path(sys.argv[1])
+    start, count = int(sys.argv[2]), int(sys.argv[3])
+    n_views = int(sys.argv[4]) if len(sys.argv) > 4 else 3
+    out_dir.mkdir(parents=True, exist_ok=True)
+    idx = start
+    # Memory: see release_heap(). As a backstop, with MAX_SCENES set the process exits with code 3
+    # after that many scenes; engine/render_worker.sh restarts it and rendered scenes are skipped.
+    max_scenes = int(os.environ.get("MAX_SCENES", 0))
+    rendered = 0
+    while idx < start + count:
+        if max_scenes and rendered >= max_scenes:
+            sys.exit(3)
+        if any((out_dir / f"{i:07d}.json").exists() for i in range(idx, idx + n_views)):
+            idx += n_views
+            continue
+        t0 = time.time()
+        labels = render_one(out_dir, idx, seed=idx * 1000, n_views=n_views)
+        release_heap()
+        # Single-view benchmarks: a scene whose random framing cuts off the blade is re-drawn with the
+        # next seed rather than dropped, so every family keeps its share (longer keys were dropped more).
+        tries = 1
+        while n_views == 1 and not labels and tries < 8:
+            labels = render_one(out_dir, idx, seed=idx * 1000 + tries, n_views=n_views)
+            tries += 1
+        for lab in labels:
+            print(f"{idx} {lab['family']} {lab['bitting']} {lab['render_s']:.2f}s", flush=True)
+        print(f"scene {idx}: {len(labels)} views in {time.time() - t0:.1f}s", flush=True)
+        rendered += 1
+        idx += n_views
+
+
+if __name__ == "__main__":
+    main()

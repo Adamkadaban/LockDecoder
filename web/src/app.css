@@ -1,0 +1,46 @@
+:root {
+  --paper: #f5f2ea;
+  --paper-2: #ece7db;
+  --ink: #1d1c1a;
+  --ink-2: #45423b;
+  --muted: #5f5a50;
+  --rule: #d8d1c2;
+  --rule-strong: #b9b09a;
+  --brass: #a8792a;        /* strokes and accents only */
+  --brass-text: #8a5f17;   /* brass for text, AA on paper */
+  --good: #2b6449;
+  --warn: #a14a22;
+  --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'ss02';
+}
+
+#app { min-height: 100dvh; display: flex; flex-direction: column; }
+
+button { font: inherit; color: inherit; cursor: pointer; }
+
+a { color: var(--ink); text-underline-offset: 3px; }
+
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,9 @@
+== base
+excluded 4 renders whose bitting violates the current MACS (AM)
+family    n   auto   lb95   phys  given   lb95    cut  auto family errors
+SC1       6  0.333  0.063  0.333  0.333  0.063  0.367  None:1 AM5:1 SC4:1
+SC4       6  0.833  0.418  0.833  0.833  0.418  0.833  
+KW1       7  0.429  0.129  0.429  0.429  0.129  0.486  None:1 Y2:1 WR5:1
+AM        1  0.000  0.000  0.000  0.000  0.000  0.333  BEST7:1
+AM5       2  0.000  0.000  0.000  0.000  0.000  0.100  M1:1
+ALL      22  0.455  0.271  0.455  0.455  0.271   worst given 0.000

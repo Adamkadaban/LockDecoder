@@ -1,0 +1,7 @@
+Weiser handheld, every held-out render of the two types (not a subsample), type given.
+Configuration: locator v4, reader v5, decoder with the no-plateau rule (RESEARCH.md section 17),
+crops before the straight-crop change. Script: the type-given loop in train/family_report.py
+restricted to WR5 and WR6 in data/synth/big_hand.
+
+WR5: given 468/483 = 0.969 (95% lower bound 0.953); high-confidence 445 with 3 wrong; misses whose runner-up is the truth: 10/15
+WR6: given 481/488 = 0.986 (95% lower bound 0.973); high-confidence 442 with 1 wrong; misses whose runner-up is the truth: 4/7

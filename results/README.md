@@ -1,0 +1,67 @@
+# Results
+
+Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
+
+## Shipped models (locator v5, distilled reader s1, straight crops, zoomed locate, 19-family catalog)
+
+Locator v5 paired with `reader s1` (distilled student reader, half the size of `reader v9` and 2.3× faster).
+
+| File | Set |
+|---|---|
+| `l5s1_keynet.txt` | KeyNet, 184 real Schlage SC1 keys, 368 photos (98.4% auto / 98.4% given, 95% lower bound 96.8%) |
+| `l5s1_realdev.txt` | web development photos, 22 supported (45.5% auto/given; `SC4` 5/6) |
+| `l5s1_realtest.txt` | held-out web test photos, 34 total (26.5% given / 20.6% auto; 33/34 located) |
+| `l5s1_dev18.txt` | 712 development renders across 18 types (99.3% given / 97.3% auto) |
+| `l5s1_devtilt.txt` | 540 long-axis tilted renders (0-35 degrees, 30 per type; 94.8% given / 86.7% auto) |
+| `l5s1_devhand.txt` | 383 earlier handheld development renders |
+
+## Teacher models (locator v5, reader v9)
+
+Locator v5 (adds plated renders, bow-occlusion and small-scale augmentation), reader v9 (reader v8 fine-tuned with `v4_hard`: targeted handheld tilted/plated renders of `BEST7`, `WR5`, `WR6`, `Y1`, `Y2`, `AM`, `AM5`), coarse-to-fine zoomed locate, and `AM5` added to the catalog.
+
+| File | Set |
+|---|---|
+| `l5r9_keynet.txt` | KeyNet, 184 real Schlage SC1 keys, 368 photos (96.7% auto / 96.7% given, 95% lower bound 94.8%) |
+| `l5r9_realdev.txt` | web development photos, 22 supported (including 2 `AM5`) |
+| `l5r9_realtest.txt` | held-out web test photos, 34 total (29.4% given / 23.5% auto; `KW1` 62.5%; 33 of 34 located) |
+| `l5r9_devtilt.txt` | 540 long-axis tilted renders (0-35 degrees, 30 per type; 94.8% given / 87.2% auto / 88.5% phys) |
+
+## Locator v5 + reader v8 (full 18-family held-out render benchmarks)
+
+| File | Set |
+|---|---|
+| `l5r8_keynet.txt` | KeyNet, 184 real Schlage SC1 keys, 368 photos (96.5% auto / 96.5% given, 95% lower bound 94.4%) |
+| `l5r8_realdev.txt` | web development photos, 22 supported (including 2 `AM5`) |
+| `l5r8_realtest.txt` | held-out web test photos, 34 total (20 previously supported + 14 `AM5`; 33 of 34 located) |
+| `l5r8_big_clear_s100.txt` | 100 per type (18 types, 1,786 valid), clear preset (99.7% given / 98.7% auto / 99.2% phys) |
+| `l5r8_big_hand_s100.txt` | 100 per type (18 types, 1,789 valid), handheld preset (99.0% given / 97.2% auto / 97.7% phys) |
+| `l5r8_big_tilt.txt` | 100 per type (18 types, all 1,800), tilted handheld 0-30 degrees (91.8% given / 84.7% auto / 86.3% phys) |
+
+## Previous shipped configuration
+
+Locator v4, reader v5, straight crops, the 18-family catalog.
+
+| File | Set |
+|---|---|
+| `shipped_keynet.txt` | KeyNet, 184 real Schlage SC1 keys, 368 photos (development set) |
+| `shipped_realdev.txt` | web development photos, 20 of supported types |
+| `shipped_handheld_300.txt` | 300 held-out handheld renders (note: taking every 6th of an 18-family cyclic set only sampled 3 families: `Y1`, `AM`, `LW4`) |
+| `shipped_tilted_300.txt` | 300 held-out tilted renders (note: taking every 6th only sampled 3 families: `SC4`, `SA`, `CR6`) |
+
+## Full held-out benchmarks, before the straight-crop change
+
+Locator v4, reader v5, the same decoder, crops from the previous geometry (on these renders the crop change was neutral: 297 against 298 of 300 handheld, 276 against 273 of 298 tilted).
+
+| File | Set |
+|---|---|
+| `benchmark_clear_1800.txt` | 100 per type, clear preset |
+| `benchmark_handheld_1800.txt` | 100 per type, handheld |
+| `benchmark_tilted_1800.txt` | 100 per type, handheld, tilt 0 to 30 degrees, half about the long axis; 11 blown-out renders excluded |
+| `weiser_handheld_all.txt` | every held-out handheld render of both Weiser types |
+
+## Earlier models, for comparison
+
+| File | Configuration |
+|---|---|
+| `v4_benchmark_clear_9000.txt`, `v4_benchmark_handheld_9000.txt` | locator v2, reader v4, the decoder frozen on November 28 (`runs/frozen3`), all 500 renders per type |
+| `reader_v7_*.txt` | reader v7 (trained with plated keys), straight crops: better on BSides and the web photos, worse automatic decoding on KeyNet; not shipped |
