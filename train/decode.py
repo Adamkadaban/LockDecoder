@@ -277,9 +277,10 @@ MCAP_MAX = False
 # Candidate uncut tops (blade-height units) for MCAP <= 0. Some real blanks are taller than the catalog
 # height; with only the catalog top the fit explains a taller plateau by reading every cut one step
 # deep. Each top above 1 costs TOP_PRIOR * (top - 1)^2, so renders built to the catalog keep top 1.
-# Off by default: (1.0, 1.04, 1.08) with TOP_PRIOR 1.0 reads 4 more of 34 held-out web photos with no loss on
-# KeyNet or renders, but triples the cost of the exact search (RESEARCH.md section 21).
-TOPS = (1.0,)
+# Real Kwikset and American Lock blanks fit best 3 to 9% taller than the catalog (train/spec_fit.py). Tried in
+# the fine search only (dpdecode.DP_TOPS_COARSE): 2 more of 34 held-out web photos, no loss on KeyNet,
+# BSides or renders, at about 1.5 times the matching time (RESEARCH.md sections 21 and 23).
+TOPS = (1.0, 1.04, 1.08)
 TOP_PRIOR = 1.0
 
 

@@ -136,7 +136,7 @@ function fb(n: number): Float64Array {
 }
 
 export function dpFit(f: Family, h: Float64Array, xtip: number, xsh: number, sx: number, dx: number, k: number,
-  As: number[], Bs: number[], geo: Geometry): DpFit | null {
+  As: number[], Bs: number[], geo: Geometry, coarse = false): DpFit | null {
   const xs = geo.stationX(f, sx, dx, k, xtip, xsh);
   const P = f.pins;
   let xmin = Infinity, xmax = -Infinity;
@@ -164,7 +164,8 @@ export function dpFit(f: Family, h: Float64Array, xtip: number, xsh: number, sx:
   }
   const sIdx = new Int32Array(P);
   for (let i = 0; i < P; i++) { let c = 0; while (c < n && colX[c] < xs[i]) c++; sIdx[i] = c; }
-  const tops = OPTS.mcap > 0 ? [1.0] : OPTS.tops;
+  // The coarse grid fits the catalog top only; the candidate tops are tried in the fine search.
+  const tops = OPTS.mcap > 0 || coarse ? [1.0] : OPTS.tops;
   const G = As.length * Bs.length * tops.length;
   const GA = v ? v.f.GA : new Float64Array(G), GB = v ? v.f.GB : new Float64Array(G);
   const GT = v ? v.f.GT : new Float64Array(G), pen = v ? v.f.pen : new Float64Array(G);
@@ -301,7 +302,7 @@ export function dpCoarse(f: Family, h: Float64Array, xtip: number, xsh: number, 
   for (const k of grid(kg[0], kg[1], kg[2]))
     for (const sx of grid(DP_SX[0] / aCenter, DP_SX[1] / aCenter, DP_SX[2]))
       for (const dx of grid(xsh + DP_DX[0], xsh + DP_DX[1], DP_DX[2])) {
-        const r = dpFit(f, h, xtip, xsh, sx, dx, k, DP_COARSE_A, DP_COARSE_BETA, geo);
+        const r = dpFit(f, h, xtip, xsh, sx, dx, k, DP_COARSE_A, DP_COARSE_BETA, geo, true);
         if (r) cands.push({ err: r.err, sx, dx, k, a: r.a, beta: r.beta, idx: r.idx });
       }
   return cands.sort((p, q) => p.err - q.err);

@@ -14,7 +14,7 @@ export const OPTS = {
   /** With mcap > 0: cap at the higher of the spec and measured tops (decode.py MCAP_MAX). */
   mcapMax: false,
   /** Candidate uncut tops (blade heights) with mcap 0 (decode.py TOPS): some real blanks are taller than the catalog. */
-  tops: [1.0] as number[],
+  tops: [1.0, 1.04, 1.08] as number[],
   /** Cost of a top above 1: topPrior * (top - 1)^2 (decode.py TOP_PRIOR). */
   topPrior: 1.0,
 };

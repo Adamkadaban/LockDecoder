@@ -20,6 +20,7 @@ DP_A = (0.96, 0.98, 1.0, 1.02, 1.04)  # relative to DP_A_CENTER; depth-to-spacin
 DP_BETA = tuple(np.round(np.arange(-0.07, 0.0701, 0.01), 3))
 DP_SHEAR = None  # e.g. (-0.06, 0.06, 0.02): crop-frame shear grid (x shift per unit height); None disables
 DP_TOPN = 4            # coarse minima refined on the fine grid (8 until December 2: same accuracy, slower)
+DP_TOPS_COARSE = False  # True: the coarse grid also tries decode.TOPS (same results, slower)
 DP_COARSE_DATUM = True  # coarse grid over a reduced datum set (DP_COARSE_AB); full datum grid when refining
 DP_COARSE_AB = ((1.0,), (-0.06, -0.03, 0.0, 0.03, 0.06))
 DP_PATTERN = (0.01, 0.01, 0.01)  # initial sx, dx, k steps of the pattern search
@@ -168,7 +169,7 @@ def _weights(f, xt, xs_true):
     return np.where(d > 0.25 * f.spacing, DP_W_PEAK, w)
 
 
-def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,)):
+def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,), coarse=False):
     """Best codes at one alignment, over every (a, beta) datum pair at once.
     Returns (err, code_idx, a, beta) or None."""
     xs = D._station_x(f, sx, dx, k, xtip)
@@ -190,7 +191,7 @@ def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,)):
     xc = XS[cols]
     s_idx = np.searchsorted(xc, xs, side="left").astype(np.int64)
     A, B, T = np.meshgrid(np.asarray(a, float) * DP_A_CENTER, np.asarray(beta, float),
-                          np.asarray(D.TOPS if D.MCAP <= 0 else (1.0,), float), indexing="ij")
+                          np.asarray(D.TOPS if D.MCAP <= 0 and (DP_TOPS_COARSE or not coarse) else (1.0,), float), indexing="ij")
     A, B, T = A.ravel().copy(), B.ravel().copy(), T.ravel().copy()
     e, idx, g = _dp_core(h[cols].astype(np.float64), xt, persp, s_idx, np.asarray(xs_true, np.float64),
                          f.roots.astype(np.float64), f.codes.astype(np.int64), int(f.macs), float(f.flat),
@@ -221,7 +222,7 @@ def dp_coarse(f, h, xtip, xsh):
     for k in grid(*(DP_K_TIP if f.stop == "tip" else DP_K)):
         for sx in grid(DP_SX[0] / DP_A_CENTER, DP_SX[1] / DP_A_CENTER, DP_SX[2]):
             for dx in grid(xsh + dxg[0], xsh + dxg[1], dxg[2]):
-                r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)))
+                r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)), coarse=True)
                 if r is not None:
                     cands.append((r[0], sx, dx, k, r[2], r[3], r[1], 0.0))
     cands.sort(key=lambda c: c[0])
@@ -248,7 +249,7 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
         for k in grid(*(DP_K_TIP if f.stop == "tip" else DP_K)):
             for sx in grid(DP_SX[0] / DP_A_CENTER, DP_SX[1] / DP_A_CENTER, DP_SX[2]):
                 for dx in grid(xsh + dxg[0], xsh + dxg[1], dxg[2]):
-                    r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)))
+                    r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)), coarse=True)
                     if r is not None:
                         cands.append((r[0], sx, dx, k, r[2], r[3], r[1], sh))
     if not cands:
