@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
 import decode as D  # noqa: E402
+from common import PX, X0, Y1  # noqa: E402
 from eval_photos import parse  # noqa: E402
 from pipeline import Pipeline  # noqa: E402
 
@@ -92,25 +93,42 @@ def main():
               f"{''.join(map(str, truth)):8s} err pred {pf['err']:.4f} truth {tf['err'] if tf else np.nan:.4f} "
               f"sx {given['sx']:.3f}/{tf['sx'] if tf else np.nan:.3f} ppb {ppb:.0f} tilt {np.nan if off is None else off:.3f}  {verdict}",
               flush=True)
-        fig, ax = plt.subplots(2, 1, figsize=(12, 7.5))
+        fig = plt.figure(figsize=(14, 8))
+        gs = fig.add_gridspec(2, 2, width_ratios=[1, 3])
+        ax_img, ax_crop, ax_prof = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
+        # The photo with the four landmarks (shoulder at the cut edge, shoulder at the back, back at the
+        # tip, tip): a misplaced landmark gives a wrong crop before any decoding.
+        ax_img.imshow(img[..., ::-1])
+        for pt, c, name in zip(o["landmarks"], ("red", "lime", "blue", "yellow"), ("sh cut", "sh back", "back tip", "tip")):
+            ax_img.plot(pt[0], pt[1], "o", color=c, ms=5, mec="k", label=name)
+        ax_img.legend(loc="lower left", fontsize=7)
+        ax_img.axis("off")
+        # The crop as the cut gauge shows it, with the decoded and the labelled bitting drawn at their
+        # spec over the photo, mapped back from blade heights through the fitted back line.
         crop = o["crop"][..., ::-1].copy()
-        ax[0].imshow(crop)
-        ax[0].contour(o["prob"], [0.5], colors="lime", linewidths=0.6)
-        ax[0].set_title(f"{p.stem}: auto {auto['family']} {auto['codes']}  given {given['codes']}  truth {truth}")
-        ax[0].axis("off")
-        ax[1].plot(D.XS, h, "k", lw=1, label="traced edge")
-        for r, c, name in ((pf, "r", "decoded"), (tf, "b", "truth")):
+        ax_crop.imshow(crop)
+        ax_crop.contour(o["prob"], [0.5], colors="lime", linewidths=0.6)
+        (a_, b_), H0 = D.blade_frame(o["top"], o["bot"])[2:4]
+        row = lambda hn: (Y1 - (a_ * D.XS + b_ + hn * H0)) * PX - 0.5
+        ax_prof.plot(D.XS, h, "k", lw=1, label="traced edge")
+        for r, c, name in ((pf, "r", "decoded"), (tf, "b", "label")):
             if r is None:
                 continue
             r = dict(r, xtip=xtip)
-            ax[1].plot(D.XS, ideal_of(f, r), c, lw=1, ls="-" if c == "r" else "--",
-                       label=f"{name} {r['codes']} err {r['err']:.4f} sx {r['sx']:.3f}")
+            ideal = ideal_of(f, r)
+            ax_crop.plot(np.arange(len(D.XS)), row(ideal), c, lw=1.2, ls="-" if c == "r" else "--")
+            ax_prof.plot(D.XS, ideal, c, lw=1, ls="-" if c == "r" else "--",
+                         label=f"{name} {r['codes']} err {r['err']:.4f} sx {r['sx']:.3f}")
             for x in r["stations"]:
-                ax[1].axvline(x, color=c, lw=0.4, alpha=0.6)
-        ax[1].set_xlim(-0.3, 3.9)
-        ax[1].set_ylim(0.0, 1.4)
-        ax[1].legend(loc="lower left", fontsize=8)
-        ax[1].grid(alpha=0.3)
+                ax_prof.axvline(x, color=c, lw=0.4, alpha=0.6)
+                ax_crop.axvline((x - X0) * PX, color=c, lw=0.4, alpha=0.5)
+        ax_crop.set_title(f"{p.stem}: auto {auto['family']} {auto['codes']}  given {given['codes']}  label {truth}  ({verdict})",
+                          fontsize=9)
+        ax_crop.axis("off")
+        ax_prof.set_xlim(-0.3, 3.9)
+        ax_prof.set_ylim(0.0, 1.4)
+        ax_prof.legend(loc="lower left", fontsize=8)
+        ax_prof.grid(alpha=0.3)
         fig.tight_layout()
         fig.savefig(out / f"{p.stem}.png", dpi=65)
         plt.close(fig)
