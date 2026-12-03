@@ -2,7 +2,21 @@
 
 Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
 
-## Shipped models (locator v5, distilled reader s1, straight crops, zoomed locate, 19-family catalog)
+## Shipped models (locator v6c, reader s1, blade-top grid, American Lock .300 in)
+
+Locator v6c (American Lock necks, real KeyNet landmarks) with `reader s1`, the decoder trying taller blade tops in the final search, and the American Lock blade at .300 in (RESEARCH.md section 23). The held-out web test photos guided these changes.
+
+| File | Set |
+|---|---|
+| `l6cs1_keynet.txt` | KeyNet, 368 photos (98.6% auto / 98.6% given) |
+| `l6cs1_realdev.txt` | web development photos, 22 supported (31.8% auto / 36.4% given) |
+| `l6cs1_realtest.txt` | web test photos, 34 (35.3% auto / 52.9% given; `AM5` 28.6% given) |
+| `l6cs1_bsides.txt` | BSides key at 9 sizes (9/9) |
+| `l6cs1_devam300.txt` | 200 American Lock renders with the .300 in blank and long necks (97.0% auto and given) |
+| `l6cs1_big_clear_s100.txt`, `l6cs1_big_hand_s100.txt`, `l6cs1_big_tilt.txt` | held-out render benchmarks. Without `AM` (rendered with the old .283 in blank, so it no longer fits the catalog): clear 98.6% auto / 99.6% given, handheld 97.0% / 99.1%, tilted 84.1% / 91.5% |
+| `l6cs1_devtilt.txt` | 540 tilted development renders; its `AM` renders also use the old blank |
+
+## Previous shipped models (locator v5, distilled reader s1, straight crops, zoomed locate, 19-family catalog)
 
 Locator v5 paired with `reader s1` (distilled student reader, half the size of `reader v9` and 2.3× faster).
 
