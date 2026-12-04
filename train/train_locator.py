@@ -73,6 +73,7 @@ def main():
     ap.add_argument("--width", type=float, default=1.0, help="decoder channel multiplier (students)")
     ap.add_argument("--teacher", default="", help="locator checkpoint to distil from (its heatmaps on every image)")
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
+    ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training photo")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -96,7 +97,7 @@ def main():
         train_files = [f for d in dirs for f in list_samples(d, "train")]
         val_files = [f for d in dirs for f in list_samples(d, "val")]
         random.Random(0).shuffle(val_files)
-        dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p), batch_size=args.bs,
+        dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p, degrade=args.degrade), batch_size=args.bs,
                         num_workers=8, drop_last=True, prefetch_factor=4)
         for x, pts in dl:
             x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)

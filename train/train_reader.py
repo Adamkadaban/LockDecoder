@@ -95,6 +95,7 @@ def main():
     ap.add_argument("--width", type=float, default=1.0, help="decoder channel multiplier (students)")
     ap.add_argument("--teacher", default="", help="reader checkpoint to distil from (its outlines on every crop)")
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
+    ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training crop")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -131,11 +132,11 @@ def main():
         random.Random(0).shuffle(val_files)  # evaluation draws from every set
         n_real = int(round(args.bs * args.real_frac)) if args.real else 0
         n_syn = args.bs - n_real
-        dl = DataLoader(ReaderDataset(train_files, length=2000 * n_syn, two_face=args.two_face, ortho=args.ortho), batch_size=n_syn,
+        dl = DataLoader(ReaderDataset(train_files, length=2000 * n_syn, two_face=args.two_face, ortho=args.ortho, degrade=args.degrade), batch_size=n_syn,
                         num_workers=10, persistent_workers=False, drop_last=True, prefetch_factor=4)
         real_it = None
         if n_real:
-            real_it = iter(DataLoader(RealPseudoDataset(args.real, length=2000 * n_real, two_face=args.two_face), batch_size=n_real,
+            real_it = iter(DataLoader(RealPseudoDataset(args.real, length=2000 * n_real, two_face=args.two_face, degrade=args.degrade), batch_size=n_real,
                                       num_workers=3, drop_last=True))
         for x, m in dl:
             v = torch.ones_like(m)

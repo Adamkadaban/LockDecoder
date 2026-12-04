@@ -130,6 +130,41 @@ def photometric(img, rng: random.Random, strong=True):
     return img
 
 
+def degrade(img, rng: random.Random, f=None):
+    """A photo that went through a phone's or a video site's processing: optional motion blur, then
+    downscaled (by f, default 0.25 to 0.7), sharpened (bright and dark halos along edges), chroma
+    subsampled, and compressed as JPEG or WebP (VP8 intra frames, like video), then scaled back up so
+    labels keep their pixel coordinates."""
+    h, w = img.shape[:2]
+    if rng.random() < 0.3:
+        k = rng.randint(3, 7)
+        kern = np.zeros((k, k), np.float32)
+        kern[k // 2] = 1.0 / k
+        R = cv2.getRotationMatrix2D((k / 2 - 0.5, k / 2 - 0.5), rng.uniform(0, 180), 1)
+        kern = cv2.warpAffine(kern, R, (k, k))
+        img = cv2.filter2D(img, -1, kern / max(kern.sum(), 1e-6))
+    f = f or rng.uniform(0.25, 0.7)
+    small = cv2.resize(img, (max(16, int(w * f)), max(16, int(h * f))), interpolation=cv2.INTER_AREA)
+    if rng.random() < 0.6:
+        x = small.astype(np.float32)
+        a = rng.uniform(0.4, 2.0)
+        small = np.clip(x * (1 + a) - cv2.GaussianBlur(x, (0, 0), rng.uniform(0.6, 1.6)) * a, 0, 255).astype(np.uint8)
+    if rng.random() < 0.5:
+        ycc = cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb)
+        sh, sw = ycc.shape[:2]
+        c = cv2.resize(cv2.resize(ycc[..., 1:], (max(1, sw // 2), max(1, sh // 2)), interpolation=cv2.INTER_AREA),
+                       (sw, sh), interpolation=cv2.INTER_LINEAR)
+        ycc[..., 1:] = c
+        small = cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+    if rng.random() < 0.5:
+        ok, enc = cv2.imencode(".webp", small, [cv2.IMWRITE_WEBP_QUALITY, rng.randint(5, 55)])
+    else:
+        ok, enc = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, rng.randint(12, 60)])
+    if ok:
+        small = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+    return cv2.resize(small, (w, h), interpolation=rng.choice([cv2.INTER_LINEAR, cv2.INTER_CUBIC]))
+
+
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
 STD = np.array([0.229, 0.224, 0.225], np.float32) * 255
 
@@ -155,8 +190,9 @@ def list_samples(root, split):
 class ReaderDataset(Dataset):
     """Canonical blade crops with perturbed rectification; target = amodal outline mask."""
 
-    def __init__(self, files, jitter=0.05, train=True, length=None, two_face=False, ortho=False):
+    def __init__(self, files, jitter=0.05, train=True, length=None, two_face=False, ortho=False, degrade=0.0):
         self.files = files
+        self.degrade = degrade  # probability of degrade() on a training crop
         self.jitter = jitter
         self.train = train
         self.length = length
@@ -183,6 +219,8 @@ class ReaderDataset(Dataset):
         crop = warp_crop(img, M)
         mask = outline_mask(lab["outline"], lab["H_vis"], M)
         if self.train:
+            if rng.random() < self.degrade:
+                crop = degrade(crop, rng)
             crop = photometric(crop, rng)
         if self.two_face:
             far = outline_mask(lab["outline"], lab["H_hid"], M)
@@ -265,8 +303,9 @@ def occlude_bow(img, lm, rng):
 
 
 class LocatorDataset(Dataset):
-    def __init__(self, files, train=True, length=None, crop_p=0.0):
+    def __init__(self, files, train=True, length=None, crop_p=0.0, degrade=0.0):
         self.files = files
+        self.degrade = degrade  # probability of degrade() on a training photo
         self.train = train
         self.length = length
         self.crop_p = crop_p  # probability of a tight_crop augmentation
@@ -284,6 +323,8 @@ class LocatorDataset(Dataset):
             img, lm = tight_crop(img, lm, rng)
         if self.train and self.crop_p > 0 and rng.random() < 0.15:
             img = occlude_bow(img, lm, rng)
+        if self.train and rng.random() < self.degrade:  # long side 200 to 800 px before processing
+            img = degrade(img, rng, f=min(1.0, rng.uniform(200, 800) / max(img.shape[:2])))
         h, w = img.shape[:2]
         A = letterbox_affine(w, h, rng if self.train else None)
         x = letterbox_image(img, A)
@@ -306,8 +347,9 @@ def heatmaps(points, size, sigma=1.5):
 class RealPseudoDataset(Dataset):
     """KeyNet crops with spec-fitted outline masks and per-pixel loss weights (0 = ignore)."""
 
-    def __init__(self, root, length, two_face=False):
+    def __init__(self, root, length, two_face=False, degrade=0.0):
         self.items = sorted(Path(root).glob("*_crop.png"))
+        self.degrade = degrade
         self.length = length
         self.two_face = two_face  # far-face channel unlabelled for real crops (weight 0)
 
@@ -328,6 +370,8 @@ class RealPseudoDataset(Dataset):
         crop = cv2.warpAffine(crop, A, (CW, CH), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
         mask = cv2.warpAffine(mask, A, (CW, CH), flags=cv2.INTER_LINEAR, borderValue=0)
         weight = cv2.warpAffine(weight, A, (CW, CH), flags=cv2.INTER_NEAREST, borderValue=0)
+        if rng.random() < self.degrade:
+            crop = degrade(crop, rng)
         crop = photometric(crop, rng)
         if self.two_face:
             return (to_tensor(crop), torch.from_numpy(np.stack([mask, np.zeros_like(mask)])),
