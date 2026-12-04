@@ -89,6 +89,15 @@ FAMILY_WEIGHTS = {"SC1": 25, "KW1": 25, "SC4": 8, "KW10": 8, "Y1": 5, "Y2": 2, "
                   "SA": 4, "AR": 4, "AM": 3, "AM5": 3, "BEST7": 4}
 
 
+def random_grooves(rng, blade_h):
+    """1 to 4 keyway grooves at random heights, widths, faces and depths (fractions of thickness)."""
+    grooves = []
+    for _ in range(rng.randint(1, 4)):
+        y0 = rng.uniform(0.08, 0.75) * blade_h
+        grooves.append((y0, y0 + rng.uniform(0.6, 1.6), rng.choice([1, -1]), rng.uniform(0.3, 0.65)))
+    return tuple(grooves)
+
+
 def random_family(rng) -> Family:
     """A plausible but arbitrary single-sided pin-tumbler key spec, for generalization."""
     pins = rng.choices([4, 5, 6, 7], [1, 4, 3, 1])[0]
@@ -109,10 +118,7 @@ def random_family(rng) -> Family:
         spacing = max(0.10 * IN, (max_len - first_cut - tail) / (pins - 1))
         flat = min(flat, spacing * 0.55)
     start = rng.choice([0, 1])
-    grooves = []
-    for _ in range(rng.randint(1, 4)):
-        y0 = rng.uniform(0.08, 0.75) * blade_h
-        grooves.append((y0, y0 + rng.uniform(0.6, 1.6), rng.choice([1, -1]), rng.uniform(0.3, 0.65)))
+    grooves = random_grooves(rng, blade_h)
     return Family(
         name="RANDOM", pins=pins, first_cut=first_cut, spacing=spacing, root0=root0,
         increment=increment, depths=tuple(range(start, start + n_depths)),
