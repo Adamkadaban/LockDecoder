@@ -73,12 +73,14 @@ def main():
     ap.add_argument("--width", type=float, default=1.0, help="decoder channel multiplier (students)")
     ap.add_argument("--teacher", default="", help="locator checkpoint to distil from (its heatmaps on every image)")
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
+    ap.add_argument("--compile", action="store_true", help="torch.compile the model (and teacher) for training steps")
     ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training photo")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = "cuda"
-    model = Locator(encoder=args.encoder, width=args.width).to(device)
+    torch.backends.cudnn.benchmark = True
+    model = Locator(encoder=args.encoder, width=args.width).to(device).to(memory_format=torch.channels_last)
     (out / "config.json").write_text(json.dumps(dict(encoder=args.encoder, width=args.width)))
     teacher = None
     if args.teacher:
@@ -87,7 +89,10 @@ def main():
             prm.requires_grad_(False)
     if args.init:
         model.load_state_dict(torch.load(args.init, map_location=device))
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.02)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.02, fused=True)
+    # Compiled copies share the parameters; evaluation and checkpoints use the plain modules.
+    fwd = torch.compile(model) if args.compile else model
+    tfwd = torch.compile(teacher) if (args.compile and teacher is not None) else teacher
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, s / 500) * 0.5 * (1 + math.cos(math.pi * min(s, args.steps) / args.steps)))
     step, best, t0 = 0, 1e9, time.time()
@@ -98,20 +103,20 @@ def main():
         val_files = [f for d in dirs for f in list_samples(d, "val")]
         random.Random(0).shuffle(val_files)
         dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p, degrade=args.degrade), batch_size=args.bs,
-                        num_workers=8, drop_last=True, prefetch_factor=4)
+                        num_workers=8, drop_last=True, prefetch_factor=4, pin_memory=True)
         for x, pts in dl:
             x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)
             pts = pts.to(device)
             target = heatmaps(pts, HM, sigma=2.0)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                hm = model(x)
+                hm = fwd(x)
             hm = hm.float()
             pos = target > 0.05
             loss = F.binary_cross_entropy_with_logits(hm, target, pos_weight=None, reduction="none")
             loss = (loss * (1 + 20 * target)).mean()
             if teacher is not None:
                 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-                    soft = torch.sigmoid(teacher(x).float())
+                    soft = torch.sigmoid(tfwd(x).float())
                 dl_ = F.binary_cross_entropy_with_logits(hm, soft, reduction="none")
                 loss = loss + args.distill * (dl_ * (1 + 20 * soft)).mean()
             opt.zero_grad(set_to_none=True)

@@ -95,11 +95,13 @@ def main():
     ap.add_argument("--width", type=float, default=1.0, help="decoder channel multiplier (students)")
     ap.add_argument("--teacher", default="", help="reader checkpoint to distil from (its outlines on every crop)")
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
+    ap.add_argument("--compile", action="store_true", help="torch.compile the model (and teacher) for training steps")
     ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training crop")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = "cuda"
+    torch.backends.cudnn.benchmark = True
     model = UNet(encoder=args.encoder, out_ch=2 if args.two_face else 1, width=args.width).to(device).to(memory_format=torch.channels_last)
     (out / "config.json").write_text(json.dumps(dict(encoder=args.encoder, width=args.width)))
     teacher = None
@@ -118,7 +120,10 @@ def main():
             elif k.startswith("head.") and own[k].shape[0] == 2 and v.shape[0] == 1:
                 own[k] = torch.cat([v, v])  # both faces start from the near-face head
         model.load_state_dict(own)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.02)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.02, fused=True)
+    # Compiled copies share the parameters; evaluation and checkpoints use the plain modules.
+    fwd = torch.compile(model) if args.compile else model
+    tfwd = torch.compile(teacher) if (args.compile and teacher is not None) else teacher
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, s / max(args.warmup, 1)) * 0.5 * (1 + math.cos(math.pi * min(s, args.steps) / args.steps)))
     step = 0
@@ -133,7 +138,7 @@ def main():
         n_real = int(round(args.bs * args.real_frac)) if args.real else 0
         n_syn = args.bs - n_real
         dl = DataLoader(ReaderDataset(train_files, length=2000 * n_syn, two_face=args.two_face, ortho=args.ortho, degrade=args.degrade), batch_size=n_syn,
-                        num_workers=10, persistent_workers=False, drop_last=True, prefetch_factor=4)
+                        num_workers=10, persistent_workers=False, drop_last=True, prefetch_factor=4, pin_memory=True)
         real_it = None
         if n_real:
             real_it = iter(DataLoader(RealPseudoDataset(args.real, length=2000 * n_real, two_face=args.two_face, degrade=args.degrade), batch_size=n_real,
@@ -147,13 +152,13 @@ def main():
             m = m.to(device, non_blocking=True)
             v = v.to(device, non_blocking=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(x)
+                logits = fwd(x)
             loss = loss_fn(logits.float(), m, v)
             if teacher is not None:
                 # The teacher's outline on every pixel, including those the real pseudo-labels leave
                 # unlabelled and the far face of real crops.
                 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-                    soft = torch.sigmoid(teacher(x).float())
+                    soft = torch.sigmoid(tfwd(x).float())
                 loss = loss + args.distill * loss_fn(logits.float(), soft)
             opt.zero_grad(set_to_none=True)
             loss.backward()
