@@ -8,7 +8,10 @@ type Listener = (msg: any) => void;
 // A type whose fit to the traced edge is this close to the best one, and whose cuts match the code
 // stamped on the head, is shown first.
 const STAMP_FAMILY_GAP = 0.01;
-const STAMP_CHECKS = 3;
+// Types checked against a stamped code: any with that many cuts whose fit is within STAMP_WINDOW of the
+// best (a stamped type must come within STAMP_FAMILY_GAP to lead, and its full fit can beat a quick one).
+const STAMP_WINDOW = 0.02;
+const STAMP_CHECKS = 8;
 
 /** Digit strings read on the head, most confident first. */
 export function stampDigits(res: PipelineResult): string[] {
@@ -209,12 +212,12 @@ export class Decoder {
     const rows = res2.flat().sort((a, b) => a.score - b.score);
     stamp = await stampIn;
     if (!stamp.length || !rows.length) return rows;
-    // A code stamped on the head: check it against the best type and the next STAMP_CHECKS types with
-    // that many cuts (a padlock's stamped code can name a type that ranks below a similar-looking
-    // one). A stamped type within STAMP_FAMILY_GAP of the best leads.
+    // A code stamped on the head: check it against the best type and the types with that many cuts that
+    // fit nearly as well (a padlock's stamped code can name a type that ranks below several
+    // similar-looking ones). A stamped type within STAMP_FAMILY_GAP of the best leads.
     const lens = new Set(stamp.map((s) => s.length));
-    const check = [rows[0], ...rows.filter((r) => r !== rows[0] && lens.has(FAMILIES.find((f) => f.id === r.family)!.pins))
-      .slice(0, STAMP_CHECKS)];
+    const check = [rows[0], ...rows.filter((r) => r !== rows[0] && r.score <= rows[0].score + STAMP_WINDOW
+      && lens.has(FAMILIES.find((f) => f.id === r.family)!.pins)).slice(0, STAMP_CHECKS)];
     for (const r of check) {
       const [s] = await fixed(r.family);
       if (!s?.stamped) continue;

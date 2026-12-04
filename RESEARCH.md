@@ -1144,3 +1144,13 @@ web photos.
 On the held-out render benchmarks (17 types, as in section 23) nothing changed: clear 98.5% automatic
 and 99.5% with the type given (was 98.6% and 99.6%), handheld 97.0% and 98.9% (97.0% and 99.1%), tilted
 84.7% and 92.0% (84.1% and 91.5%).
+
+### Stamped codes after the new models
+With the new reader, `AM5_45833` ranked fifth among the 5-cut types, so the stamp check (the best type
+and the next three with that many cuts) never tried American Lock, although its stamp read 45833 at
+0.998 and matched its decode exactly. The check now covers every type with that many cuts whose fit
+is within 0.02 of the best (at most 8). On 100 photos in the browser (60 web photos, 40 KeyNet) this
+reads 68 codes exactly instead of 66 (`AM5_45833` and `AM5_45753_2`, both from their stamps), with no
+wrong stamp accepted and no extra time. `AM5_37675_f2` is a borderline case: its stamped code misses
+the fit tolerance by 0.0006 with the new models and by 0.0004 with the old ones (Python), which the
+browser accepted before.
