@@ -52,3 +52,8 @@ Four designs were compared: a purely classical edge pipeline, end-to-end image-t
 - **Taller blanks:** fitting labelled photos at different blank scales (`train/spec_fit.py`) showed real Kwikset blanks about 3% taller than the catalog and American Lock 6 to 9% taller. The final search now also tries blade tops 4% and 8% higher, and the American blade height is .300 in.
 - **American neck:** American Lock 1100 keys have a long neck before the shoulder the cuts are measured from. Renders now include it, and **locator v6c**, trained on them plus 267 real KeyNet landmark labels so Schlage keys did not regress, finds it. KeyNet stays at 98.6%; the held-out web test went from 26.5% to 52.9% with the type given, though those photos guided these choices.
 - **Stamps:** the browser checks a stamped code against four candidate types instead of one, which fixes American Lock keys whose cuts alone were misread.
+
+## Real-photo conditions
+
+- **What renders were missing:** tweezers, a second key against the tip, thumbs over the blade back, cloth, cutting mats and palms behind the key, printed and worn key finishes, and images degraded by phones and video sites. Renders now include all of them (with a new pool of 300 HDRIs and 476 textures), and training images are degraded on the fly.
+- **Locator v7 and reader s3b**, fine-tuned on 29,499 such renders: on 400 held-out renders with these conditions, exact reads with the type given went from 76% to 88% (keys touching the tip 64% to 85%, printed or worn finishes 46% to 77%). KeyNet rose to 99.2%, and the web photos to 32 of 56 with the type given (from 26). A first reader (s3) was better on renders but misplaced the blade back on photos of keys on graph paper; keeping the original distillation weight fixed it.

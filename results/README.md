@@ -2,7 +2,22 @@
 
 Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
 
-## Shipped models (locator v6c, reader s1, blade-top grid, American Lock .300 in)
+## Shipped models (locator v7, reader s3b)
+
+Locator v7 and reader s3b, fine-tuned with `v6_wild` (tweezers, touching keys, new surfaces and finishes, extra lighting and textures) and degraded training images (RESEARCH.md section 24).
+
+| File | Set |
+|---|---|
+| `l7s3b_keynet.txt` | KeyNet, 368 photos (99.2% auto / 99.2% given) |
+| `l7s3b_realdev.txt` | web development photos, 22 supported (50.0% auto / 63.6% given) |
+| `l7s3b_realtest.txt` | web test photos, 34 (38.2% auto / 52.9% given) |
+| `l7s3b_bsides.txt` | BSides key at 9 sizes (9/9) |
+| `l7s3b_devwild.txt` | 400 held-out renders with real-photo conditions (81.8% auto / 88.0% given; `l6cs1_devwild.txt`: 71.5% / 76.0% for v1.1.0) |
+| `l7s3b_devam300.txt` | 200 American Lock renders (97.5%) |
+| `l7s3b_dev18.txt` | 720 development renders across 18 types (92.1% auto / 94.0% given) |
+| `l7s3b_big_clear_s100.txt`, `l7s3b_big_hand_s100.txt`, `l7s3b_big_tilt.txt` | held-out render benchmarks; without `AM`: clear 98.5% / 99.5%, handheld 97.0% / 98.9%, tilted 84.7% / 92.0% |
+
+## Previous shipped models (locator v6c, reader s1, blade-top grid, American Lock .300 in)
 
 Locator v6c (American Lock necks, real KeyNet landmarks) with `reader s1`, the decoder trying taller blade tops in the final search, and the American Lock blade at .300 in (RESEARCH.md section 23). The held-out web test photos guided these changes.
 

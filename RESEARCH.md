@@ -1096,3 +1096,51 @@ other is a low-confidence wrong type in both).
   American photos have a second key touching the tip, and the edge traced past the tip is wrong.
   AM5_37675_f1 reads 38786 at high confidence.
 - Tweezers or a thumb over the blade back still break the crop.
+
+## 24. Real-photo conditions in renders, and degraded training images (December 4)
+
+Section 23 found that real misses came from the catalog, from things the renders never showed
+(tweezers, a second key against the tip, a thumb over the back) and from heavily processed images.
+The renderer gained those conditions (`TWEEZERS`, `TOUCH_KEYS`, `FINGER_BACK`), new surfaces
+(felt and cloth, often red; cutting mats; printed paper; glossy tops; a palm), new key finishes
+(printed patterns with bright milled faces, worn plating, patina, grime) and a third asset pool of
+300 HDRIs and 476 textures, disjoint from the training and test pools (`EXTRA_ASSETS`). Each new
+draw uses its own random stream, so earlier recipes render the same scenes. Contact sheets were
+checked by eye: tweezers reach across the blade back only up to 0.35 blade heights, below the cut
+roots, and keys on top of the target stay off the cuts.
+
+Training also gained `--degrade`: downscaling, unsharp-mask halos, 4:2:0 chroma subsampling and
+JPEG or WebP (VP8 intra, as in video) compression, sometimes after motion blur.
+
+`v6_wild` has 29,499 renders (2 views per scene, six recipes). `dev_wild` is 400 held-out renders
+with the conditions turned up and the test assets.
+
+### Results
+Exact with the type given (automatic in brackets):
+
+| Locator, reader | KeyNet (368) | Web dev (22) | Web test (34) | `dev_wild` (400) | dev18 (712) |
+|---|---:|---:|---:|---:|---:|
+| v6c, s1 (v1.1.0) | 98.6% (98.6) | 36.4% (31.8) | 52.9% (35.3) | 76.0% (71.5) | 93.8% (92.0) |
+| v7, s1 | 98.6% (98.6) | 40.9% (27.3) | 55.9% (41.2) | 83.3% (77.5) | 94.0% (92.1) |
+| v7, s3 | 99.5% (99.5) | 45.5% (36.4) | 41.2% (29.4) | 89.5% (83.5) | 93.8% (92.3) |
+| **v7, s3b** | 99.2% (99.2) | 63.6% (50.0) | 52.9% (38.2) | 88.0% (81.8) | 94.0% (92.1) |
+
+BSides stays 9 of 9 and the American Lock renders 97.5%. On `dev_wild`, by condition (v1.1.0 to
+v7 with s3b): a key touching the tip 64% to 85%, printed or worn finishes 46% to 77%, tweezers 72%
+to 87%, a thumb on the back 74% to 84%, the new surfaces 79% to 90%; scenes with none of these stay
+at 94%.
+
+Reader s3 (distillation weight 0.5, stronger degradation, learning rate 1.5e-4) was best on renders
+and KeyNet but put the blade back in the wrong place on photos of keys on graph paper (the
+conference-slide crops). The straightening step uses the reader's outline, so the crop came out
+mis-scaled and every cut was wrong. Reader s3b keeps the full distillation weight of s1, milder
+degradation and a lower learning rate. Against v1.1.0 on the 56 web photos it gains 10 with the type
+given (both frames of
+`SC1_67355` and of `SC4_427571`, mostly one step deep before; Kwikset `23456`, `12531_f1` and `22654`;
+`SC1_01234`, `AM5_87244` and `M1_1130`) and loses 4 (`AM5_57678_2`, `KW1_31432_f1` by one cut, and the two
+Bill Graydon slide crops), all 4 at low confidence. The browser decoder agrees with Python on all 60
+web photos.
+
+On the held-out render benchmarks (17 types, as in section 23) nothing changed: clear 98.5% automatic
+and 99.5% with the type given (was 98.6% and 99.6%), handheld 97.0% and 98.9% (97.0% and 99.1%), tilted
+84.7% and 92.0% (84.1% and 91.5%).

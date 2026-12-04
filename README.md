@@ -26,25 +26,26 @@ Automotive double-sided and laser/track keys are not supported.
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `locator v6c` + `reader s1` models. Full per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `locator v7` + `reader s3b` models. Full per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Automatic | Type given |
 |---|---:|---:|---:|
-| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 98.6% | 98.6% |
-| Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.6% | 99.6% |
-| Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 97.0% | 99.1% |
-| Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.1% | 91.5% |
-| American Lock renders (5- and 6-pin, long necks) | 200 | 97.0% | 97.0% |
-| Public web photos, test split (`data/real_web`) | 34 | 35.3% | 52.9% |
+| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 99.2% | 99.2% |
+| Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.5% | 99.5% |
+| Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 97.0% | 98.9% |
+| Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.7% | 92.0% |
+| Held-out hard renders (tweezers, touching keys, printed finishes) | 400 | 81.8% | 88.0% |
+| American Lock renders (5- and 6-pin, long necks) | 200 | 97.5% | 97.5% |
+| Public web photos, test split (`data/real_web`) | 34 | 38.2% | 52.9% |
 
-The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos were also used to choose this release's decoder and catalog changes, so they overstate accuracy on new photos ([RESEARCH.md section 23](RESEARCH.md)).
+The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos were also used to choose the decoder, catalog and models of the last two releases, so they overstate accuracy on new photos ([RESEARCH.md sections 23 and 24](RESEARCH.md)).
 
 Real-photo coverage outside Schlage SC1 is still limited; 13 catalog types are currently evaluated on synthetic renders only.
 
 ## Run locally
 
 ```bash
-gh release download v1.1.0 --pattern '*.onnx' --dir web/public/models
+gh release download v1.2.0 --pattern '*.onnx' --dir web/public/models
 cd web
 npm install
 npm run dev
