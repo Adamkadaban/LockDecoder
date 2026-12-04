@@ -66,14 +66,14 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 - **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet and `real_web` before promoting a checkpoint:
   ```bash
   cd train
-  LD_LOCATOR=../runs/locator_v6c/last.pt LD_READER=../runs/reader_s1/last.pt \
+  LD_LOCATOR=../runs/locator_v7/last.pt LD_READER=../runs/reader_s3b/last.pt \
     ./eval_all.sh my_tag keynet realdev
   ../.venv/bin/python family_report.py ../runs/analysis/my_tag/keynet --rowcache
   ```
 - **Exporting ONNX for the browser:**
   ```bash
   cd train
-  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v6c/last.pt --reader ../runs/reader_s1/last.pt --fp16
+  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v7/last.pt --reader ../runs/reader_s3b/last.pt --fp16
   ```
   `--fp16` stores weights in fp16 while keeping fp32 arithmetic (full fp16 arithmetic on WebGPU drifts enough to flip borderline cuts).
 
