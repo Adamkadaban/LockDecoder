@@ -6,8 +6,11 @@ shuffle), so it can be reproduced.
 
 usage: python engine/fetch_assets.py [OUT_DIR] [N_HDRI] [N_TEX]
        python engine/fetch_assets.py --manifest data/assets/MANIFEST.txt data/assets
+       python engine/fetch_assets.py --extra data/assets_extra [N_HDRI] [N_TEX]
 The second form downloads exactly the assets listed in a manifest (one "hdri/NAME" or "tex/NAME" per
-line), which is how the training pool and the test pool are reproduced.
+line), which is how the training pool and the test pool are reproduced. The third picks a further
+training pool (render.py EXTRA_ASSETS=1) disjoint from both, indoor and studio HDRIs first, and
+writes its MANIFEST.txt.
 """
 import json
 import random
@@ -56,14 +59,37 @@ def from_manifest(manifest, out):
         if kind == "hdri" and not (out / "hdri" / f"{name}.hdr").exists():
             fetch_hdri(name, out / "hdri" / f"{name}.hdr")
         elif kind == "tex" and not (out / "tex" / f"{name}_diff.jpg").exists():
-            fetch_tex(name, out / "tex")
+            try:
+                fetch_tex(name, out / "tex")
+            except KeyError:  # no 1k diffuse map
+                print("skipped", name)
         else:
             continue
         time.sleep(0.3)
     print("done", out)
 
 
+def extra(out, n_hdri, n_tex):
+    used = {line for m in (TRAIN / "MANIFEST.txt", ROOT / "data/assets_test/MANIFEST.txt") for line in m.read_text().split()}
+    hdris = json.loads(get(f"{API}/assets?t=hdris"))
+    cand = sorted(k for k in hdris if f"hdri/{k}" not in used)
+    random.Random(11).shuffle(cand)
+    cand.sort(key=lambda k: not ({"indoor", "studio"} & set(hdris[k].get("categories", []))))  # stable: indoor first
+    texs = json.loads(get(f"{API}/assets?t=textures"))
+    tcand = sorted(k for k, v in texs.items() if f"tex/{k}" not in used and TEX_CATS & set(v.get("categories", [])))
+    random.Random(11).shuffle(tcand)
+    names = [f"hdri/{k}" for k in cand[:n_hdri]] + [f"tex/{k}" for k in tcand[:n_tex]]
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "MANIFEST.txt").write_text("\n".join(names) + "\n")
+    (out / "SOURCE.txt").write_text("CC0 assets from https://polyhaven.com, disjoint from data/assets and "
+                                    "data/assets_test; an extra training pool (render.py EXTRA_ASSETS=1).\n")
+    from_manifest(out / "MANIFEST.txt", out)
+
+
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--extra":
+        a = sys.argv[2:]
+        return extra(Path(a[0]), int(a[1]) if len(a) > 1 else 300, int(a[2]) if len(a) > 2 else 500)
     if len(sys.argv) > 2 and sys.argv[1] == "--manifest":
         return from_manifest(sys.argv[2], Path(sys.argv[3]) if len(sys.argv) > 3 else Path(sys.argv[2]).parent)
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "data" / "assets_test"

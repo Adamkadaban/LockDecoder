@@ -11,6 +11,8 @@ data/assets/*
 !data/assets/MANIFEST.txt
 data/assets_test/*
 !data/assets_test/MANIFEST.txt
+data/assets_extra/*
+!data/assets_extra/MANIFEST.txt
 data/keynet/*
 !data/keynet/meta.json
 runs/

@@ -55,6 +55,22 @@ PLATED = float(os.environ.get("PLATED", 0.0))
 # Off by default so earlier recipes render the same scenes.
 AMERICAN = float(os.environ.get("AMERICAN", 0.0))
 LENS = os.environ.get("LENS", "")  # e.g. "22,30": phone main camera range (35 mm equivalent)
+# Real-photo conditions, each a probability per scene and off by default (earlier recipes render the same
+# scenes; each draws from its own random stream):
+# TWEEZERS: tweezers grip the head or the blade back (the key is lifted).
+# TOUCH_KEYS: another key touches or overlaps the tip, lying on top (clear of the cuts) or underneath.
+# BG_EXTRA: a cloth, felt, cutting-mat, printed-paper, glossy or palm surface instead of the drawn one.
+# FINISH: printed (patterned) keys, worn plating, patina or heavy grime.
+TWEEZERS = float(os.environ.get("TWEEZERS", 0.0))
+TOUCH_KEYS = float(os.environ.get("TOUCH_KEYS", 0.0))
+BG_EXTRA = float(os.environ.get("BG_EXTRA", 0.0))
+FINISH = float(os.environ.get("FINISH", 0.0))
+# FINGER_BACK: chance of a thumb against the blade back in HANDHELD scenes (0.2 in earlier sets).
+FINGER_BACK = float(os.environ.get("FINGER_BACK", 0.2))
+# EXTRA_ASSETS=1 adds data/assets_extra (engine/fetch_assets.py --extra) to the HDRI and texture pools.
+if os.environ.get("EXTRA_ASSETS") == "1":
+    HDRIS += sorted((ROOT / "data/assets_extra/hdri").glob("*.hdr"))
+    TEXTURES += sorted((ROOT / "data/assets_extra/tex").glob("*_diff.jpg"))
 
 
 # ---------------------------------------------------------------- utilities
@@ -371,7 +387,172 @@ def make_key(f, bitting, rng, mat, wear, head_style=None, plated=False):
     return obj, poly, meta
 
 
+def finish_material(rng, kind):
+    """Worn plating (nickel over brass), patina or heavy grime: two metals or a metal and a deposit,
+    mixed by a noise mask."""
+    mat, nodes, links, b = node_mat(kind)
+    nickel = (rng.uniform(0.7, 0.82),) * 3
+    brass = (rng.uniform(0.75, 0.9), rng.uniform(0.55, 0.68), rng.uniform(0.25, 0.38))
+    if kind == "worn":
+        a, c, metal_c = nickel, brass, 1.0
+    elif kind == "patina":
+        a = brass if rng.random() < 0.7 else nickel
+        c = rng.choice([(0.25, 0.42, 0.33), (0.30, 0.22, 0.12), (0.18, 0.30, 0.28)])
+        metal_c = 0.1
+    else:  # grime
+        a = brass if rng.random() < 0.6 else nickel
+        g = rng.uniform(0.04, 0.15)
+        c, metal_c = (g * 1.2, g, g * 0.8), 0.2
+    coord = nodes.new("ShaderNodeTexCoord")
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = rng.uniform(0.2, 1.5)  # object coordinates in mm
+    noise.inputs["Detail"].default_value = rng.uniform(4, 12)
+    links.new(coord.outputs["Object"], noise.inputs["Vector"])
+    ramp = nodes.new("ShaderNodeValToRGB")
+    lo = rng.uniform(0.35, 0.6)
+    ramp.color_ramp.elements[0].position = lo
+    ramp.color_ramp.elements[1].position = lo + rng.uniform(0.02, 0.2)
+    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    mix = nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.inputs["A"].default_value = (*a, 1)
+    mix.inputs["B"].default_value = (*c, 1)
+    links.new(ramp.outputs["Color"], mix.inputs["Factor"])
+    links.new(mix.outputs["Result"], b.inputs["Base Color"])
+    met = nodes.new("ShaderNodeMapRange")
+    met.inputs["To Min"].default_value = 1.0
+    met.inputs["To Max"].default_value = metal_c
+    links.new(ramp.outputs["Color"], met.inputs["Value"])
+    links.new(met.outputs["Result"], b.inputs["Metallic"])
+    rough = nodes.new("ShaderNodeMapRange")
+    rough.inputs["To Min"].default_value = rng.uniform(0.1, 0.35)
+    rough.inputs["To Max"].default_value = rng.uniform(0.4, 0.9)
+    links.new(ramp.outputs["Color"], rough.inputs["Value"])
+    links.new(rough.outputs["Result"], b.inputs["Roughness"])
+    return mat
+
+
+def printed_material(rng):
+    """Decorative printed or painted key faces: a photo texture or a bold procedural pattern."""
+    mat, nodes, links, b = node_mat("printed")
+    coord = nodes.new("ShaderNodeTexCoord")
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (rng.uniform(0.02, 0.15),) * 3
+    mapping.inputs["Rotation"].default_value[2] = rng.uniform(0, math.pi)
+    links.new(coord.outputs["Object"], mapping.inputs["Vector"])
+    if TEXTURES and rng.random() < 0.5:
+        tex = nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.load(str(rng.choice(TEXTURES)))
+        out = tex.outputs["Color"]
+    else:
+        tex = nodes.new(rng.choice(["ShaderNodeTexVoronoi", "ShaderNodeTexWave", "ShaderNodeTexMagic", "ShaderNodeTexChecker"]))
+        ramp = nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color = (*[rng.random() for _ in range(3)], 1)
+        ramp.color_ramp.elements[1].color = (*[rng.random() for _ in range(3)], 1)
+        links.new(tex.outputs[1] if tex.bl_idname == "ShaderNodeTexChecker" else tex.outputs[0], ramp.inputs["Fac"])
+        out = ramp.outputs["Color"]
+    links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+    hsv = nodes.new("ShaderNodeHueSaturation")
+    hsv.inputs["Saturation"].default_value = rng.uniform(0.8, 2.0)
+    hsv.inputs["Value"].default_value = rng.uniform(0.6, 1.3)
+    links.new(out, hsv.inputs["Color"])
+    links.new(hsv.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Metallic"].default_value = rng.uniform(0.0, 0.5)
+    b.inputs["Roughness"].default_value = rng.uniform(0.1, 0.5)
+    b.inputs["Coat Weight"].default_value = rng.uniform(0.0, 1.0)
+    return mat
+
+
+def apply_finish(obj, f, meta, rng):
+    """Replaces the key's material (not plated keys) with a FINISH kind; returns its name."""
+    kind = rng.choice(["printed", "printed", "worn", "patina", "grime"])
+    obj.data.materials.clear()
+    if kind == "printed":  # print on the blank faces, bright metal where milled
+        obj.data.materials.append(printed_material(rng))
+        obj.data.materials.append(metal_material(rng, "bare", kind=rng.choice(["nickel", "steel", "brass"])))
+        milled = set(milled_faces(obj, f, meta["blade_len"]))
+        for face in obj.data.polygons:
+            face.material_index = 1 if face.index in milled else 0
+    else:
+        obj.data.materials.append(finish_material(rng, kind))
+        for face in obj.data.polygons:
+            face.material_index = 0
+    return kind
+
+
 # ------------------------------------------------------------------- scene
+def extra_background(plane, rng):
+    """Surfaces seen in real key photos but missing from the texture pool."""
+    mode = rng.choice(["felt", "cloth", "mat", "print", "glossy", "palm"])
+    mat, nodes, links, b = node_mat("bg2")
+    coord = nodes.new("ShaderNodeTexCoord")
+    hue = rng.random()
+    if mode in ("felt", "cloth"):
+        col = (rng.uniform(0.35, 0.8), rng.uniform(0.0, 0.08), rng.uniform(0.0, 0.08)) if rng.random() < 0.35 else \
+            tuple(rng.uniform(0.02, 0.8) ** 1.3 for _ in range(3))
+        b.inputs["Base Color"].default_value = (*col, 1)
+        b.inputs["Roughness"].default_value = rng.uniform(0.75, 1.0)
+        b.inputs["Sheen Weight"].default_value = rng.uniform(0.2, 1.0)
+        tex = nodes.new("ShaderNodeTexNoise" if mode == "felt" else "ShaderNodeTexWave")
+        if mode == "cloth":
+            tex.wave_type = "BANDS"
+            tex.inputs["Scale"].default_value = rng.uniform(800, 3000)
+            tex.inputs["Distortion"].default_value = rng.uniform(0, 4)
+        else:
+            tex.inputs["Scale"].default_value = rng.uniform(1500, 6000)
+        links.new(coord.outputs["Object"], tex.inputs["Vector"])
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = rng.uniform(0.1, 0.5)
+        links.new(tex.outputs[1] if mode == "cloth" else tex.outputs["Fac"], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], b.inputs["Normal"])
+    elif mode in ("mat", "print"):
+        brick = nodes.new("ShaderNodeTexBrick")
+        brick.offset = 0.0 if mode == "mat" else rng.uniform(0, 0.5)
+        cell = rng.uniform(0.005, 0.02) if mode == "mat" else rng.uniform(0.002, 0.008)
+        brick.inputs["Brick Width"].default_value = cell if mode == "mat" else cell * rng.uniform(2, 12)
+        brick.inputs["Row Height"].default_value = cell
+        brick.inputs["Mortar Size"].default_value = cell * rng.uniform(0.04, 0.15)
+        brick.inputs["Scale"].default_value = 1.0
+        if mode == "mat":
+            base = rng.choice([(0.02, 0.15, 0.06), (0.02, 0.05, 0.15), (0.02, 0.02, 0.02), (0.3, 0.3, 0.3)])
+            line = (0.6, 0.6, 0.55) if rng.random() < 0.7 else (0.7, 0.6, 0.1)
+        else:
+            v = rng.uniform(0.75, 0.95)
+            base, line = (v, v, v * 0.97), (v, v, v)
+            brick.inputs["Color2"].default_value = (0.1, 0.1, 0.12, 1)  # rows of print
+            brick.inputs["Bias"].default_value = rng.uniform(-1, -0.4)
+        brick.inputs["Color1"].default_value = (*base, 1)
+        if mode == "mat":
+            brick.inputs["Color2"].default_value = (*base, 1)
+        brick.inputs["Mortar"].default_value = (*line, 1)
+        links.new(coord.outputs["Object"], brick.inputs["Vector"])
+        links.new(brick.outputs["Color"], b.inputs["Base Color"])
+        b.inputs["Roughness"].default_value = rng.uniform(0.4, 0.9)
+    elif mode == "glossy":
+        g = rng.uniform(0.01, 0.4)
+        b.inputs["Base Color"].default_value = (g * rng.uniform(0.6, 1.4), g, g * rng.uniform(0.6, 1.4), 1)
+        b.inputs["Roughness"].default_value = rng.uniform(0.02, 0.2)
+        b.inputs["Coat Weight"].default_value = rng.uniform(0.3, 1.0)
+    else:  # palm of a hand
+        tone = rng.uniform(0.25, 1.0)
+        b.inputs["Base Color"].default_value = (0.8 * tone, 0.55 * tone, 0.42 * tone, 1)
+        b.inputs["Roughness"].default_value = rng.uniform(0.35, 0.6)
+        b.inputs["Subsurface Weight"].default_value = 0.3
+        b.inputs["Subsurface Radius"].default_value = (0.004, 0.002, 0.001)
+        crease = nodes.new("ShaderNodeTexWave")
+        crease.inputs["Scale"].default_value = rng.uniform(20, 80)
+        crease.inputs["Distortion"].default_value = rng.uniform(5, 15)
+        links.new(coord.outputs["Object"], crease.inputs["Vector"])
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = rng.uniform(0.1, 0.4)
+        links.new(crease.outputs["Fac"], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], b.inputs["Normal"])
+    _ = hue
+    plane.data.materials.clear()
+    plane.data.materials.append(mat)
+    return mode
+
+
 def background(rng):
     bpy.ops.mesh.primitive_plane_add(size=3.0, location=(0, 0, 0))
     plane = bpy.context.active_object
@@ -450,6 +631,87 @@ def add_light(rng, kind, location, energy, size):
 
 def look_at(obj, target):
     obj.rotation_euler = (Vector(target) - obj.location).to_track_quat("-Z", "Y").to_euler()
+
+
+def add_tweezers(key, f, meta, poly, rng):
+    """Tweezers gripping the key: one prong above it, one below, the tips at a grip point on the head
+    or across the blade back (reaching at most 0.35 blade heights in, below the cut roots). Returns
+    where they grip, or None."""
+    from shapely.geometry import Point
+    H, t = f.blade_h, f.thickness
+    if rng.random() < 0.5:
+        for _ in range(20):
+            g = (rng.uniform(-20, -3), rng.uniform(-4, H + 4))
+            if poly.buffer(-1.5).contains(Point(g)):
+                break
+        else:
+            return None
+        phi, where = math.pi + rng.uniform(-0.9, 0.9), "head"
+    else:
+        g = (rng.uniform(1.0, meta["blade_len"] * 0.75), rng.uniform(0.05, 0.35) * H)
+        phi, where = -math.pi / 2 + rng.uniform(-0.7, 0.7), "back"
+    L, w0, w1 = rng.uniform(60, 110), rng.uniform(1.2, 3.0), rng.uniform(6, 10)
+    pt = rng.uniform(0.6, 1.1)
+    prong = Polygon([(0, -w0 / 2), (L, -w1 / 2), (L, w1 / 2), (0, w0 / 2)]).buffer(0.3, join_style=1)
+    coated = rng.random() < 0.3
+    mat = plastic_material(rng) if coated else metal_material(rng, "tweezers", kind="steel")
+    splay = math.radians(rng.uniform(2, 6))
+    for side in (1, -1):
+        o = poly_to_object(prong, "tweezer", pt)
+        o.data.materials.append(mat)
+        o.location = (g[0], g[1], side * (t / 2 + pt / 2 + 0.05))
+        o.rotation_euler = (0, -side * splay, phi)
+        o.parent = key
+    return where
+
+
+def add_touching_key(key, f, meta, rng, lift):
+    """Another key touching or overlapping the tip (or the blade back near it). On top it stays clear of
+    the cuts; underneath it may run under the blade, as keys on one ring do. Returns (mode, extra
+    lift for the target key) or None."""
+    H, t = f.blade_h, f.thickness
+    f2 = FAMILIES[rng.choice(list(FAMILIES))] if rng.random() < 0.6 else random_family(rng)
+    k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m3"), 0.0)
+    k2.scale = (MM, MM, MM)
+    mode = "top" if rng.random() < 0.4 else "under"
+    m = key.matrix_world
+    to_w = lambda x, y: m @ Vector((x, y, 0))  # noqa: E731
+    cut_zone = Polygon([tuple(to_w(x, y)[:2]) for x, y in
+                        [(-3, 0.22 * H), (meta["blade_len"] - 1.0, 0.22 * H), (meta["blade_len"] - 1.0, H + 4), (-3, H + 4)]])
+    blade_w = Polygon([tuple(to_w(x, y)[:2]) for x, y in [(-3, -1), (meta["blade_len"] + 1, -1), (meta["blade_len"] + 1, H + 1), (-3, H + 1)]])
+    pts2 = list(poly2.exterior.coords)
+    for _ in range(25):
+        if rng.random() < 0.75:
+            p = (meta["blade_len"] + rng.uniform(-2.5, 2.0), rng.uniform(-1.0, H + 1.0))
+        else:
+            p = (rng.uniform(0.4, 1.0) * meta["blade_len"], -rng.uniform(-0.5, 1.5))
+        flip2 = rng.random() < 0.5
+        k2.rotation_euler = (math.pi * flip2, 0, rng.uniform(0, 2 * math.pi))
+        k2.location = (0, 0, 0)
+        bpy.context.view_layer.update()
+        v = rng.choice(pts2)
+        vw = k2.matrix_world @ Vector((v[0], v[1], 0))
+        pw = to_w(*p)
+        k2.location = (pw.x - vw.x, pw.y - vw.y, 0)
+        bpy.context.view_layer.update()
+        w2 = Polygon([tuple((k2.matrix_world @ Vector((x, y, 0)))[:2]) for x, y in pts2])
+        if not w2.is_valid or w2.intersection(blade_w).area > 0.6 * blade_w.area:
+            continue
+        if mode == "top" and w2.intersects(cut_zone):
+            continue
+        z_key = key.location.z
+        if mode == "top":
+            k2.location.z = z_key + (t / 2 + f2.thickness / 2 + 0.05) * MM
+            return k2, mode, 0.0
+        if lift > 0:  # in the air: the other key hangs just below
+            k2.location.z = z_key - (t / 2 + f2.thickness / 2 + 0.05) * MM
+            return k2, mode, 0.0
+        k2.location.z = (f2.thickness / 2 + 0.05) * MM  # on the table; the target key rests on it
+        return k2, mode, (f2.thickness + 0.1) * MM
+    for ch in list(k2.children):
+        bpy.data.objects.remove(ch)
+    bpy.data.objects.remove(k2)
+    return None
 
 
 # ------------------------------------------------------------------- render
@@ -537,10 +799,15 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
         head_style = "american"
     plated = random.Random(seed * 31 + 7).random() < PLATED  # own stream: other draws unchanged
     key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
+    fin_rng = random.Random(seed * 59 + 19)
+    finish = apply_finish(key, fam, meta, fin_rng) if (not plated and fin_rng.random() < FINISH) else None
     flipped = rng.random() < 0.5
     t = fam.thickness
     plane, bg_mode = background(rng)
     world(rng)
+    bg_rng = random.Random(seed * 53 + 17)
+    if bg_rng.random() < BG_EXTRA:
+        bg_mode = extra_background(plane, bg_rng)
 
     # Key lies on the surface; slight rocking from head thickness or debris.
     rock = (rng.gauss(0, 1.5), rng.gauss(0, 1.5)) if rng.random() < 0.5 else (0.0, 0.0)
@@ -548,6 +815,10 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
                                 rng.uniform(0, 2 * math.pi)))
     key.scale = (MM, MM, MM)
     lift = rng.uniform(0.03, 0.25) if HANDHELD and rng.random() < 0.6 else 0.0
+    tw_rng = random.Random(seed * 43 + 5)
+    use_tweezers = tw_rng.random() < TWEEZERS
+    if use_tweezers and lift == 0:  # held up by the tweezers
+        lift = tw_rng.uniform(0.02, 0.2)
     key.location = (0, 0, (t / 2 + 0.05) * MM + lift)
     bpy.context.view_layer.update()
 
@@ -587,6 +858,16 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
                 bpy.data.objects.remove(ch)
             bpy.data.objects.remove(k2)
 
+    tweezers = add_tweezers(key, fam, meta, poly, tw_rng) if use_tweezers else None
+    touch = None
+    tk_rng = random.Random(seed * 47 + 13)
+    if tk_rng.random() < TOUCH_KEYS:
+        r = add_touching_key(key, fam, meta, tk_rng, lift)
+        if r:
+            _, touch, raise_z = r
+            key.location.z += raise_z
+            bpy.context.view_layer.update()
+
     fingers = 0
     if (not CLEAR and rng.random() < 0.2) or (HANDHELD and rng.random() < 0.7):  # a fingertip on the head
         skin = skin_material(rng)
@@ -603,7 +884,7 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
         fo.data.materials.append(skin)
         fingers += 1
     finger_back = False
-    if HANDHELD and rng.random() < 0.2:  # a fingertip against the blade back (the bitting edge stays clear)
+    if HANDHELD and rng.random() < FINGER_BACK:  # a fingertip against the blade back (the bitting edge stays clear)
         bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=48, ring_count=24)
         fb = bpy.context.active_object
         bpy.ops.object.shade_smooth()
@@ -743,6 +1024,7 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
             blade_len=meta["blade_len"], head_style=meta["head_style"], tip_style=meta["tip_style"],
             H_vis=H_vis, H_hid=H_hid, H_mid=H_mid, width=W, height=Hh, px_per_mm=px_per_mm,
             view_tilt=view_tilt, bg=bg_mode, distractors=len(distractors), fingers=fingers, finger_back=finger_back, lift=lift, plated=plated,
+            tweezers=tweezers, touch_key=touch, finish=finish,
             laminate=laminate, lens=cam_data.lens, render_s=time.time() - t0,
             outline=[list(map(float, p)) for p in poly.exterior.coords],
             spec=dict(stop=fam.stop, pins=fam.pins, first_cut=fam.first_cut, spacing=fam.spacing, root0=fam.root0,
