@@ -1154,3 +1154,54 @@ reads 68 codes exactly instead of 66 (`AM5_45833` and `AM5_45753_2`, both from t
 wrong stamp accepted and no extra time. `AM5_37675_f2` is a borderline case: its stamped code misses
 the fit tolerance by 0.0006 with the new models and by 0.0004 with the old ones (Python), which the
 browser accepted before.
+
+## 25. Faster renders, the widest variation, and a data-scaling test (December 5)
+
+### Speed
+Measured on the workstation (four agents profiled and reviewed the renderer and trainers):
+
+- Renders were GPU-bound: final renders took 52% of a scene and up to three auto-exposure preview
+  renders 33 to 41%; building the key and writing the JPEG under 15%. Exposure only scales the view
+  transform, so it is now set on the finished render (the same image to within 0.014/255), and render
+  data persists between a scene's views. On 8 scenes of the `v6_wild` recipe the labels are identical
+  and the time fell from 22.5 s to 13 s. `SAMPLES` sets the sample counts; 16 samples differ from
+  24 to 48 by a median PSNR of 47 dB.
+- The GPU is saturated at 3 to 4 render workers; 6 add nothing.
+- Training is GPU-bound: the data loaders supply 2 to 3 times what the GPU consumes, so faster
+  decoding or cached crops would not help. Channels-last locator weights, `cudnn.benchmark`, fused
+  AdamW and pinned batches give 0.205 s per locator step and 0.195 s per reader step with the
+  teacher; `torch.compile` saves another 10% (`--compile`).
+
+### The widest variation (`WIDE=1`)
+`render_wide` varies everything a phone photo plausibly varies (docs/TRAINING.md): every catalog type
+equally often, taller blanks, random grooves, bows, 0 to 3 fingertips anywhere including partly over
+the blade, tweezers, touching keys, graph and lined paper, hard lights and tints, 13 to 120 mm lenses,
+720 to 1920 px images, key size 0.2 to 0.95 of the frame, tilt to 40 degrees, missed focus. A view is
+kept only when the blade is in the frame at 45 px per blade height or more, occluders cover at most a
+quarter of the blade and 15% of the cut band, and no other key is wholly in view; otherwise the camera
+is redrawn. Four workers made 58,841 views (`v7_wide`) in 6.8 h, about 140 a minute, and 600 held-out
+views with the test assets (`dev_wide`).
+
+### More data does not help
+Fine-tuned from the shipped pair with the earlier sets, `v6_wild` and 25%, 50% or 100% of `v7_wide`
+(split by scene), with the same steps, and with 100% at twice the steps (exact, automatic / type given):
+
+| | v1.2.0 | 25% | 50% | 100% | 100%, 2x steps |
+|---|---|---|---|---|---|
+| KeyNet (368) | 99.2 / 99.2 | 98.6 / 98.6 | 98.9 / 98.9 | 98.6 / 98.6 | 99.2 / 99.2 |
+| Web dev (22) | 50.0 / 63.6 | 50.0 / 63.6 | 40.9 / 54.5 | 50.0 / 54.5 | 40.9 / 54.5 |
+| Web test (34) | 38.2 / 52.9 | 38.2 / 50.0 | 41.2 / 58.8 | 50.0 / 64.7 | 41.2 / 61.8 |
+| `dev_wide` (600) | 56.5 / 65.0 | 58.7 / 66.7 | 58.5 / 66.2 | 57.2 / 66.3 | 57.5 / 65.8 |
+| `dev_wild` (400) | 81.8 / 88.0 | 82.5 / 89.0 | 83.0 / 89.2 | 81.8 / 89.0 | 82.8 / 90.0 |
+
+Every variant is within a few real photos of v1.2.0 in either direction, and even the held-out wide
+renders gain only about 1.5 points. None was shipped. The gains of section 24 came from new kinds of
+data, not from volume; at this point real photos of keys in hand (for testing, and unlabelled for
+self-training) are the more promising source.
+
+### What limits `dev_wide`
+By condition (v1.2.0, type given): blanks 5 to 10% taller 39% (standard 74%), tilt over 30 degrees
+35%, two fingertips 59%, missed focus 62%. A quarter of the misses read every cut one or two steps deep
+on a taller blank. The decoder does not recover them: adding a 1.12 top changes nothing, finer top
+steps or a weaker top prior trade renders both ways (and lose KeyNet photos or high-confidence reads),
+and trying the tops in the coarse search as well gains 1 of 228. This is still open.
