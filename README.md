@@ -36,9 +36,10 @@ Exact whole-key accuracy (every cut right) for the shipped `locator v7` + `reade
 | Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.7% | 92.0% |
 | Held-out hard renders (tweezers, touching keys, printed finishes) | 400 | 81.8% | 88.0% |
 | American Lock renders (5- and 6-pin, long necks) | 200 | 97.5% | 97.5% |
-| Public web photos, test split (`data/real_web`) | 34 | 38.2% | 52.9% |
+| Public web photos, test split (`data/real_web`) | 34 | 41.2% | 61.8% |
+| Public web photos, second collection (`data/real_web2`, mostly American Lock 1100) | 24 | 12.5% | 20.8% |
 
-The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos were also used to choose the decoder, catalog and models of the last two releases, so they overstate accuracy on new photos ([RESEARCH.md sections 23 and 24](RESEARCH.md)).
+The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos were also used to choose the decoder, catalog and models of the last releases, so they overstate accuracy on new photos ([RESEARCH.md sections 23, 24 and 26](RESEARCH.md)); the second collection is closer to a fresh test, and American Lock padlock keys in casual photos remain the weakest case.
 
 Real-photo coverage outside Schlage SC1 is still limited; 13 catalog types are currently evaluated on synthetic renders only.
 

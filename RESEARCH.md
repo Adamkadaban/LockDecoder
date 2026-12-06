@@ -1205,3 +1205,55 @@ By condition (v1.2.0, type given): blanks 5 to 10% taller 39% (standard 74%), ti
 on a taller blank. The decoder does not recover them: adding a 1.12 top changes nothing, finer top
 steps or a weaker top prior trade renders both ways (and lose KeyNet photos or high-confidence reads),
 and trying the tops in the coarse search as well gains 1 of 228. This is still open.
+
+## 26. Real photos from the web, and the American Lock neck (December 5)
+
+### What exists online
+Four agents searched for real key photos (RESEARCH.md section 25 pointed at real data):
+
+- Labelled (stated bitting): Reddit posts through the public Arctic Shift archives (Reddit's own
+  search now needs a login) gave 29 photos of 27 keys, 24 of them American Lock 1100 padlock keys,
+  whose codes the lockpicking community states or which are stamped on the bow
+  (`data/real_web2/`). Marketplaces with code-cut listings block automated access, locksmith supply
+  photos are generic, and Wikimedia Commons has no cut keys with stated codes: one more photo came
+  from a forum. Frames from YouTube videos were not kept (the standard licence does not grant it).
+- Unlabelled with open licences: 139 photos from Wikimedia Commons, Openverse and Open Images (CC0,
+  public domain, CC BY, CC BY-SA; `data/web_unlabelled/`).
+
+### Stamp-verified labels for self-training
+`train/web_pseudo.py` runs the shipped pipeline on unlabelled photos, reads stamped codes on the head
+(`stamp_ocr.py`) and keeps a photo when its stamp fits the traced edge for a type that fits nearly as
+well as the best (the browser's rule), and only when every type the stamp fits cuts the same physical
+key. On the 58 labelled web photos it labels 9, all right (a first version without the last condition
+labelled 11 with one wrong type). Only 5 of the 115 open photos where a key was found show readable
+digits, so this is not a source of training data yet; photos of stamped keys in hand would be.
+
+### The new photos as a test
+Scored once with v1.2.0 (exact, automatic / type given): 2 of 24 / 4 of 24 in Python; in the browser,
+with stamped codes, 4 of 29 photos exact. Five stated codes were excluded from the Python score
+because they break the catalog's MACS: real American Lock keys have neighbouring cuts 6 depths apart
+(78277, 12838, 13282, 78287; and 818181 on a 6-pin key), more than the catalog's 5. MACS 7 for both
+American types gains none of those photos (they fail for the reason below) and loses one test photo,
+so the catalog is unchanged for now.
+
+The cut gauges show why American Lock keys fail: the crop is anchored at the bow, the neck (about 1.27
+blade heights tall) sets the crop's height, and the step where the blade starts lies past x = 0.9,
+where the shoulder search stops. Every cut is then read at the wrong place and depth.
+
+### The neck rule
+For American Lock types the decoder now also looks for a near-vertical step at x between 0.3 and 1.7,
+re-anchors the edge there, rescales it by 1.2 or 1.3 (neck over blade height) and decodes again,
+keeping that reading if it fits better (`NECK_FAMS` in `train/decode.py`, `decode.ts`). The cut gauge
+maps such a reading back onto the crop. Exact with the type given:
+
+| | base | neck rule |
+|---|---:|---:|
+| New web photos (24) | 4 | 5 |
+| Web test photos (34) | 18 | 21 (American Lock 4 to 7 of 14) |
+| Web dev photos, KeyNet, BSides, American renders, `dev_wild`, dev18 | | unchanged |
+
+Automatic decodes gain 2, and the right type is found automatically on 37.5% of the new photos
+instead of 25%; nothing is lost on any set. The browser decoder agrees with Python on all 89 web
+photos. The rule was shaped while looking at failures in the web test and new sets, so their gains are
+not unbiased. The open problem is the locator: on real American Lock photos it still puts the shoulder
+at the bow.
