@@ -25,6 +25,13 @@ data/real_web/**/*.jpeg
 data/real_web/**/*.png
 data/real_web/**/*.webp
 data/real_web/dev_links/
+data/real_web2/**/*.jpg
+data/real_web2/**/*.jpeg
+data/real_web2/**/*.png
+data/real_web2/**/*.webp
+data/real_web2/**/_work/
+data/web_unlabelled/**/*.jpg
+data/web_unlabelled/**/*.png
 
 # Spec references that are not ours to redistribute (sources listed in data/specs_src/README.md)
 data/specs_src/*.pdf
