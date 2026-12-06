@@ -21,6 +21,7 @@ export interface Decode {
   altMargin?: number; // from the exact search: best different bitting at any visited alignment, minus err
   altCodes?: number[]; // that bitting
   stamped?: boolean; // the code stamped on the head was read and agrees with the traced edge
+  neck?: [number, number]; // decoded from the edge re-anchored at a neck step: crop x = x / r + s, y = y / r
 }
 
 // Decoder settings shared with train/decode.py (see comments there).
@@ -493,7 +494,76 @@ function familyScore(f: Family, r: Decode, xsh: number): number {
 
 /** Ranked decodes. Each family (or only `fixed`) is fitted by the exact search in dp.ts; `joint`
  * false gives the fast single-pass decode instead. */
+// American Lock keys have a neck taller than the blade before the shoulder; see NECK_FAMS in
+// train/decode.py. A sharp step at x in NECK_X is taken as the shoulder for these types, the edge is
+// re-anchored there and rescaled by NECK_R, and the re-anchored decode is kept if it fits better.
+const NECK_FAMS = ['AM', 'AM5'];
+const NECK_X = [0.3, 1.7];
+const NECK_R = [1.2, 1.3];
+
+/** x of the rightmost near-vertical drop in the top edge within NECK_X, or null (decode.py neck_step). */
+export function neckStep(top: Float64Array): number | null {
+  const k = 4;
+  for (let i = top.length - k - 1; i >= 0; i--) {
+    if (top[i] - top[i + k] > 0.05 && XS[i] > NECK_X[0] && XS[i] < NECK_X[1]) return XS[Math.min(i + k, XS.length - 1)];
+  }
+  return null;
+}
+
+/** np.interp(x, xp, fp, left=NaN, right=NaN) for increasing xp. */
+function interp(x: number, xp: number[], fp: number[]): number {
+  if (!(x >= xp[0] && x <= xp[xp.length - 1])) return NaN;
+  let lo = 0, hi = xp.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xp[m] <= x) lo = m; else hi = m; }
+  if (xp[hi] === xp[lo]) return fp[lo];
+  return fp[lo] + ((fp[hi] - fp[lo]) * (x - xp[lo])) / (xp[hi] - xp[lo]);
+}
+
+/** Edge resampled so crop x = s becomes x = 0 and lengths scale by r (decode.py reframe). */
+export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
+  const out = new Float64Array(arr.length).fill(NaN);
+  const xp: number[] = [], fp: number[] = [];
+  for (let i = 0; i < arr.length; i++) if (!isNaN(arr[i])) { xp.push(XS[i]); fp.push(arr[i] * r); }
+  if (xp.length < 10) return out;
+  const xa = Array.from(XS), miss = Array.from(arr, (v) => (isNaN(v) ? 1 : 0));
+  for (let i = 0; i < arr.length; i++) {
+    const src = XS[i] / r + s;
+    const m = src >= xa[0] && src <= xa[xa.length - 1] ? interp(src, xa, miss) : 1;
+    if (!(m > 0.5)) out[i] = interp(src, xp, fp);
+  }
+  return out;
+}
+
+/** A decode point (x, y in its own frame) in crop-frame bh units. */
+export function toCrop(d: Decode, x: number, y: number): [number, number] {
+  return d.neck ? [x / d.neck[1] + d.neck[0], y / d.neck[1]] : [x, y];
+}
+
 export function decode(top: Float64Array, bot: Float64Array, fixed?: string, joint = true, pxPerBh?: number,
+  opts: { quick?: boolean; coarseOnly?: boolean; farOffset?: number | null; stamp?: string[]; coarseStore?: Map<string, DpResult[]> } = {}): Decode[] {
+  const results = decodeFrame(top, bot, fixed, joint, pxPerBh, opts);
+  if (opts.coarseOnly) return results;
+  const fams = FAMILIES.filter((f) => NECK_FAMS.includes(f.id) && (!fixed || f.id === fixed));
+  const s = fams.length ? neckStep(top) : null;
+  if (s === null) return results;
+  for (const f of fams) {
+    let alt: Decode | null = null;
+    for (const r of NECK_R) {
+      const d = decodeFrame(reframe(top, s, r), reframe(bot, s, r), f.id, joint, pxPerBh,
+        { farOffset: opts.farOffset, stamp: opts.stamp })[0];
+      if (d && (!alt || d.score < alt.score)) { d.neck = [s, r]; alt = d; }
+    }
+    if (!alt) continue;
+    const cur = results.findIndex((d) => d.family === f.id);
+    if (cur < 0 || alt.score < results[cur].score) {
+      if (cur >= 0) results.splice(cur, 1);
+      results.push(alt);
+    }
+  }
+  return results.sort((a, b) => a.score - b.score);
+}
+
+function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint = true, pxPerBh?: number,
   opts: { quick?: boolean; coarseOnly?: boolean; farOffset?: number | null; stamp?: string[]; coarseStore?: Map<string, DpResult[]> } = {}): Decode[] {
   // With a far-face measurement the tilt is derived per family from its blank thickness.
   const center = (f: Family): number => (opts.farOffset == null ? 1 : cosFromOffset(opts.farOffset, f.thick));
@@ -644,7 +714,7 @@ export function profilePoints(d: Decode, codes: number[] = d.codes): [number, nu
     const xt = xm / den;
     let prof = 1.0;
     for (let i = 0; i < f.pins; i++) prof = Math.min(prof, roots[i] + Math.max(Math.abs(xt - xsTrue[i]) - f.flat / 2, 0) * f.slope);
-    pts.push([x, a * x + b + d.H0 * (d.beta + (d.gamma * prof) / (1 + d.k * xt))]);
+    pts.push(toCrop(d, x, a * x + b + d.H0 * (d.beta + (d.gamma * prof) / (1 + d.k * xt))));
   }
   return pts;
 }
@@ -656,7 +726,17 @@ export function rootY(d: Decode, i: number, code: number): number {
   const x = d.stations[i];
   const xt = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh ?? 0)[i];
   const r = f.roots[f.codes.indexOf(code)];
-  return a * x + b + d.H0! * (d.beta + (d.gamma * r) / (1 + d.k * xt));
+  return toCrop(d, x, a * x + b + d.H0! * (d.beta + (d.gamma * r) / (1 + d.k * xt)))[1];
+}
+
+/** Station i's x in crop-frame bh units. */
+export function stationCropX(d: Decode, i: number): number {
+  return toCrop(d, d.stations[i], 0)[0];
+}
+
+/** The shoulder x in crop-frame bh units. */
+export function shoulderCropX(d: Decode): number {
+  return toCrop(d, d.xsh ?? 0, 0)[0];
 }
 
 export type Tier = 'high' | 'medium' | 'low';

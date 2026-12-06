@@ -645,7 +645,59 @@ def cos_from_offset(far_offset, thick):
     return float(1.0 / np.sqrt(1.0 + t * t))
 
 
+# American Lock keys have a neck taller than the blade between the bow and the shoulder the cuts are
+# measured from. When the locator anchors the crop at the bow, the crop's height unit is the neck and
+# the shoulder step sits past where blade_frame looks for it. For NECK_FAMS a sharp step at
+# x in NECK_X is taken as the shoulder: the edge is re-anchored there and rescaled by NECK_R (neck
+# height / blade height), decoded again, and kept if it fits better (RESEARCH.md section 26).
+NECK_FAMS = ("AM", "AM5")
+NECK_X = (0.3, 1.7)
+NECK_R = (1.2, 1.3)
+
+
+def neck_step(top):
+    """x of the rightmost near-vertical drop in the top edge within NECK_X, or None."""
+    k = 4
+    drop = top[:-k] - top[k:]
+    cand = np.nonzero((drop > 0.05) & (XS[:-k] > NECK_X[0]) & (XS[:-k] < NECK_X[1]))[0]
+    return float(XS[min(cand[-1] + k, len(XS) - 1)]) if len(cand) else None
+
+
+def reframe(arr, s, r):
+    """Edge resampled so that crop x = s becomes x = 0 and lengths scale by r (crop -> blade units)."""
+    ok = ~np.isnan(arr)
+    if ok.sum() < 10:
+        return np.full_like(arr, np.nan)
+    src = XS / r + s
+    out = np.interp(src, XS[ok], arr[ok] * r, left=np.nan, right=np.nan)
+    out[np.interp(src, XS, (~ok).astype(float), left=1, right=1) > 0.5] = np.nan
+    return out
+
+
 def decode(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_center=None, far_offset=None):
+    """decode_frame, plus the neck alternative for NECK_FAMS (see NECK_FAMS)."""
+    results = decode_frame(top, bot, families, fixed, joint, px_per_bh, a_center, far_offset)
+    fams = [f for f in (families or FAMILIES) if f.id in NECK_FAMS and (fixed is None or f.id == fixed)]
+    s = neck_step(top) if fams else None
+    if s is None:
+        return results
+    for f in fams:
+        alts = [r for rr in NECK_R
+                for r in decode_frame(reframe(top, s, rr), reframe(bot, s, rr), [f], f.id, joint, px_per_bh,
+                                      a_center, far_offset)[:1]
+                if (r.update(neck=(s, rr)) or True)]
+        if not alts:
+            continue
+        alt = min(alts, key=lambda r: r["score"])
+        cur = next((i for i, r in enumerate(results) if r["family"] == f.id), None)
+        if cur is None or alt["score"] < results[cur]["score"]:
+            if cur is not None:
+                results.pop(cur)
+            results.append(alt)
+    return sorted(results, key=lambda r: r["score"])
+
+
+def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_center=None, far_offset=None):
     """Return candidate decodes sorted by score. `fixed` restricts to one family id.
     `joint` overrides the JOINT setting (False gives the fast single-pass decode).
     a_center: expected depth-to-horizontal scale ratio, cos(tilt about the key's long axis);

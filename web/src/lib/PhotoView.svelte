@@ -3,7 +3,7 @@
   // decoded edge drawn over it. Badges number cut positions (1 = nearest the head).
   import { onMount } from 'svelte';
   import { PX, X0, Y1, invertAffine, type Affine } from './geometry';
-  import { profilePoints, type Decode } from './decode';
+  import { profilePoints, type Decode, stationCropX } from './decode';
 
   interface Props {
     file: Blob; M: Affine; decode: Decode | null; codes: number[]; width: number; height: number;
@@ -108,7 +108,8 @@
     ctx.font = `600 ${Math.round(r * 1.15)}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    decode.stations.forEach((x, i) => {
+    decode.stations.forEach((_, i) => {
+      const x = stationCropX(decode, i);
       const root = prof.reduce((best, p) => (Math.abs(p[0] - x) < Math.abs(best[0] - x) ? p : best), prof[0]);
       const [rx, ry] = P(x, root[1]);
       const [bx, by] = P(x, badgeY);
