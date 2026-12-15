@@ -80,7 +80,11 @@ def main():
             continue
         ppb, off = o.get("px_per_bh"), o.get("far_offset")
         auto = o["results"][0]
-        given = D.decode(o["top"], o["bot"], fixed=fam, px_per_bh=ppb, far_offset=off)[0]
+        given = D.decode(o["top"], o["bot"], fixed=fam, px_per_bh=ppb, far_offset=off)
+        if not given:
+            print(f"{p.stem:42s} no fit for {fam}")
+            continue
+        given = given[0]
         h, xsh = D.blade_heights(o["top"], o["bot"])
         xtip = D.tip_x(h)
         tf = fit_codes(f, h, xtip, truth, np.arange(0.88, 1.125, 0.01), np.arange(xsh - 0.08, xsh + 0.085, 0.02),
