@@ -20,6 +20,8 @@ logs/
 *.log
 
 # Real web photos belong to their creators: only manifests, labels and the split are kept
+/keyharvest/images/
+/data/keyharvest/images/
 data/real_web/**/*.jpg
 data/real_web/**/*.jpeg
 data/real_web/**/*.png
