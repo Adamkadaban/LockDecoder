@@ -590,9 +590,10 @@ function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint
   const xtip = tipX(h);
   xramp = rampStart(h, xtip);
   const results: Decode[] = [];
+  // Tip-stop stations are placed from the tip; without one they are undefined.
   // Coarse grid for every family; full refinement only for the FULL_FAMILIES with the lowest coarse
   // error (a one-start refinement for the rest). A fixed family is always refined fully.
-  const fams = FAMILIES.filter((f) => !fixed || f.id === fixed);
+  const fams = FAMILIES.filter((f) => (!fixed || f.id === fixed) && !(f.stop === 'tip' && isNaN(xtip)));
   // A caller decoding the same photo twice (the worker pool) passes a store so the coarse grid of
   // each family is searched once.
   const coarse = new Map(fams.map((f) => {

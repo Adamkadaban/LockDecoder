@@ -736,7 +736,9 @@ def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None
 
     xtip = tip_x(h)
     _xramp = ramp_start(h, xtip)
-    fams = [f for f in (families or FAMILIES) if fixed is None or f.id == fixed]
+    # Tip-stop stations are placed from the tip; without one they are undefined.
+    fams = [f for f in (families or FAMILIES)
+            if (fixed is None or f.id == fixed) and not (f.stop == "tip" and np.isnan(xtip))]
     results = []
     if joint and USE_DP and DP_ONLY:
         # Exact search per family (as in web/src/lib/decode.ts); the grid fit is only a fallback.
