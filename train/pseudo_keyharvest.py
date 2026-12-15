@@ -2,16 +2,19 @@
 
 For each photo the pipeline gives a rectified crop and the traced top edge. The key type's spec is
 fitted to the traced edge with the published bitting fixed (a, b, H0, sx, dx, k over a grid, as in
-pseudo_keynet.py). Photos whose bitting does not fit their own traced edge are rejected, which drops
-most label noise (machine-cut codes, hidden cuts). Kept photos give
+pseudo_keynet.py). Photos whose bitting does not fit their own traced edge are rejected. This is a
+check that the model's trace agrees with the label, not a verification of the label; the label
+review is recorded in the manifest (`review`, `use`; data/keyharvest/README.md). Kept photos give
 
 - reader: canonical crop + outline mask + per-pixel weight (RealPseudoDataset format),
 - locator: the photo with landmarks projected from the fit (render label format).
 
-The split is by physical key (same bitting or same photo pixels stay together) so a key in the
-test split was never seen in training. usage:
+Only records with `use` "train" get training labels; "exclude" records are skipped. The split keeps
+together every record that shares a source (video or post), key ID, stated key (type and bitting)
+or photo hash, so no source spans two splits. Locator labels are written for the train and val
+splits only, with file numbers that `common.list_samples` assigns to the same split. usage:
 
-    python pseudo_keyharvest.py MANIFEST IMAGE_DIR OUT_DIR [--only train,val]
+    python pseudo_keyharvest.py MANIFEST IMAGE_DIR OUT_DIR [--only train,val] [--eval-dirs]
 """
 import argparse
 import hashlib
@@ -45,7 +48,8 @@ def is_val(idx):
 
 
 def split_groups(rows):
-    """Assign each row to train, val or test; rows sharing a physical key or a photo stay together."""
+    """Assign each row to train, val or test. Rows sharing a source, key ID, stated key or photo
+    hash stay together."""
     parent = {}
 
     def find(a):
@@ -59,12 +63,16 @@ def split_groups(rows):
         if ra != rb:
             parent[ra] = rb
 
+    def key(r):
+        return "k:" + r["family"] + ":" + "".join(map(str, r["bitting"]))
+
     for r in rows:
-        key = "k:" + r["family"] + ":" + "".join(map(str, r["bitting"]))
-        union(key, "p:" + r["phash"])
+        union(key(r), "p:" + r["phash"])
+        union(key(r), "id:" + r["key_id"])
+        if r.get("source"):
+            union(key(r), "s:" + r["source"])
     for r in rows:
-        key = "k:" + r["family"] + ":" + "".join(map(str, r["bitting"]))
-        h = int(hashlib.sha1(find(key).encode()).hexdigest(), 16) % 10
+        h = int(hashlib.sha1(find(key(r)).encode()).hexdigest(), 16) % 10
         r["split"] = "train" if h < 6 else "val" if h < 8 else "test"
     return rows
 
@@ -123,9 +131,20 @@ def main():
                          "cut columns fits within the tolerance and weight only those columns")
     ap.add_argument("--locator", default=None)
     ap.add_argument("--reader", default=None)
+    ap.add_argument("--eval-dirs", action="store_true",
+                    help="also write eval_train/, eval_val/ and eval_test/: links to every non-excluded photo "
+                         "of each split, for eval_photos.py")
     a = ap.parse_args()
     rows = split_groups([json.loads(line) for line in a.manifest.read_text().splitlines() if line.strip()])
     print("split", dict(Counter(r["split"] for r in rows)), flush=True)
+    if a.eval_dirs:
+        for s in ("train", "val", "test"):
+            d = a.out / f"eval_{s}"
+            d.mkdir(parents=True, exist_ok=True)
+            for r in rows:
+                link = d / Path(r["image"]).name
+                if r["split"] == s and r.get("use") != "exclude" and not link.exists():
+                    link.symlink_to((a.images / Path(r["image"]).name).resolve())
     want = set(a.only.split(",")) if a.only else {"train", "val", "test"}
     for d in ("reader_train", "reader_val", "reader_test"):
         (a.out / d).mkdir(parents=True, exist_ok=True)
@@ -137,6 +156,9 @@ def main():
     for r in rows:
         split = r["split"]
         if split not in want:
+            continue
+        if r.get("use", "train") != "train":  # excluded or evaluation-only records get no training labels
+            log.write(json.dumps(dict(image=r["image"], split=split, status="skip-use-" + r["use"])) + "\n")
             continue
         f = FAM.get(r["family"])
         stem = Path(r["image"]).stem
@@ -224,14 +246,16 @@ def main():
             row["status"] = "kept-reader-only"
             log.write(json.dumps(row) + "\n")
             continue
+        # The saved file number decides the locator's split (common.list_samples), so it must be the
+        # number that was checked.
         while is_val(nid) != (split == "val"):
             nid += 1
-        nid += 1
         cv2.imwrite(str(a.out / "loc" / f"{nid}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 97])
         lm = {k: [float(v) for v in p] for k, p in zip(("shoulder_bit", "shoulder_back", "back_tip", "tip"), pts)}
         (a.out / "loc" / f"{nid}.json").write_text(json.dumps(dict(
             landmarks=lm, H_vis=np.eye(3).tolist(), family=r["family"], bitting=r["bitting"],
             source=r["image"], split=split)))
+        nid += 1
         row["status"] = "kept"
         kept[split] += 1
         log.write(json.dumps(row) + "\n")
