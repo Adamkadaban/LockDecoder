@@ -1326,45 +1326,66 @@ was not shipped and remains an uncommitted working-tree change.
 ## 28. Training on the keyharvest photos (December 15)
 
 ### Data
-191 labelled real photos of 168 physical keys from the keyharvest collection. The split is by
-physical key (photos sharing a bitting or the same pixels stay together): 113 training, 42
-validation, 36 test. Of these, 76 were rejected because the stated bitting does not fit the photo's
-own traced edge (median residual above 0.012 bh, 95th percentile above 0.05 bh, or uncut height
-outside 0.85 to 1.15), 21 had no located key and 14 were BEST7 (tip-stop, skipped because the
-pseudo fit anchors cut positions at the shoulder). That left 45 training, 24 validation and 11 test
-photos.
+The local and ThinkStation manifests and image files matched. All 191 records had readable
+images, matching dimensions and consistent filename fields. There were 168 distinct `key_id`
+values, not necessarily 168 distinct physical keys. Eight pairs of files were byte-identical
+but labelled different targets. The 48 multi-key records cover 40 photos. Each has a target
+hint, but `eval_photos.py` scores the whole photo without reading that hint.
+
+| Nominal split | Target records | Distinct photos (SHA-256) | Passed fit check |
+|---|---:|---:|---:|
+| Training | 113 | 109 | 45 |
+| Validation | 42 | 41 | 24 |
+| Test | 36 | 33 | 11 |
+| Total | 191 | 183 | 80 |
+
+The other 111 records comprise 76 failed fit checks, 21 insufficient traces and 14 skipped
+BEST7 records. These are processing outcomes, not independent label judgments. Of the 76
+rejections, 43 had high source confidence and 33 medium. Of four records with catalog
+warnings, two passed and two failed. Neither a warning nor a fit failure establishes that
+the publisher's label is wrong.
+
+### Split audit for v1.3.0
+The recorded split grouped by family and stated label, or by perceptual image hash. It did
+not group by `key_id` or source. The reader's Keyharvest pool contained only the 45 accepted
+training records. The locator's pool contained **all 24 accepted validation records** as
+well. The label writer checked a numeric file ID for split membership, then incremented it
+before saving. The loader used the saved number, not the split field. All 69 archived locator
+IDs map to training. The validation result below is therefore not a held-out score.
+
+No exact image hash crossed splits. One `key_id` did: manifest lines 145 (test) and 146
+(validation, included in the locator pool) have different labels for the same family. Both
+have high source confidence and passed the fit check. It is unresolved whether the ID or
+the labels are wrong. Nine test records share three source videos with the locator pool,
+and four share two Reddit posts with it. A common source does not prove a common key.
+The test set also informed the choice between kh1 and kh2.
 
 ### Labels
 `train/pseudo_keyharvest.py` generalises `pseudo_keynet.py` to every shoulder-stop type. For each
 photo the pipeline produces the crop and the traced top edge; the family's spec is fitted with the
 published bitting fixed (least squares over a grid of spacing scale, shift and perspective, with
-back line and uncut height solved per column). The fitted outline becomes the reader mask (weighted
+one back line and uncut height per fit). The fitted outline becomes the reader mask (weighted
 to the blade between the shoulder and just past the last cut, plus background past the tip), and
 the four locator landmarks are projected from the fit through the crop affine back into the image.
 A `--col-tol` mode weights only the columns that fit the label, to admit photos with a localized
 defect such as a thumb over the tip; it kept 7 more training photos and was not used for the
 shipped models.
 
-Rejected labels are not noise alone: the least-squares fit leaves the blank height free, so two
-bittings that differ by one step in every cut often fit within a few hundredths of a blade height
-of each other (for example AM5 35246 reads 46357 and SC1 77453 reads 88564 on clean traces). Several
-keyharvest labels are machine-cut codes that sit one step off the photographed geometry, and
-SC4_909090 alternates 9 and 0, which no Schlage blank can be cut to.
-
 ### Models
-- **locator kh1**: fine-tune of v7 on the same render mix plus the 69 keyharvest locator labels
+- **locator kh1**: fine-tune of v7 on the same render mix as reader kh1 plus the 69 Keyharvest locator labels
   (training and validation) listed 6 times, `--teacher v7 --distill 0.5 --crop-p 0.25 --degrade 0.3`,
   6,000 steps, learning rate 4e-5.
 - **reader kh1**: fine-tune of s3b (`--two-face --ortho`, ConvNeXt-Nano width 0.5) on
   `v1, v2_hand, v3_plated, v5_american, v6_wild`, with 35% real crops (KeyNet `pseudo_v2` plus the
   45 keyharvest crops listed 4 times), `--teacher s3b --distill 0.5 --degrade 0.25`, 8,000 steps,
   learning rate 6e-5.
-- A second pair (kh2) with the full render mix, `--distill 1.0` and the column-weighted labels was
+- A second reader (kh2) paired with locator kh1, with the full render mix, `--distill 1.0` and the column-weighted labels, was
   worse on real photos (keyharvest test 27.8% given, web test 50.0% given; KeyNet not re-run) and
   was not shipped.
 
 ### Results
-Exact whole-key accuracy (every photo in each set, `eval_photos.py`):
+Exact whole-key accuracy. The Keyharvest and web results count every target record
+(`eval_photos.py`), including catalog warnings. KeyNet counts both faces (`eval.py`).
 
 | Set | n | before auto / given | kh1 auto / given |
 |---|---:|---|---|
@@ -1374,19 +1395,70 @@ Exact whole-key accuracy (every photo in each set, `eval_photos.py`):
 | web test (`test_links`) | 34 | 41.2% / 61.8% | 41.2% / 58.8% |
 | KeyNet validation | 368 | 99.2% / 99.2% | 99.5% / 99.5% |
 
-The keyharvest gains are large, but the set is small and the two older web sets each lose one or
-two photos. On the 24 validation photos whose label passed the fit gate the model reads 14 exactly
-with the type given (58%); on the 11 test photos with a passing label, 5. Reaching 99% on the
-keyharvest collection is not possible as labelled: many photos have multi-key frames, invalid or
-machine-cut labels, or a near-tied bitting the trace cannot separate, and per-type test counts are
-1 to 15. Trained on the passing labels, the model changed its reading of SC1 77453 from 88564 to
-77453 and flipped several American Lock photos between two readings one step apart, which is the
-scale the remaining decoder ambiguity lives on.
+The test split has three identical-image pairs with different targets. A deterministic
+single-answer system given the same image and no target hint cannot match both labels in a
+pair. The automatic score on these 36 records is therefore capped at 33/36, even if all
+labels are correct. This is a limitation of the evaluation, not a measured model ceiling.
+With only 1 to 15 test records per represented type, these data cannot establish 99%
+accuracy for every type.
 
 Decoder screening on the cached keyharvest edges found no gain from a wider spacing-scale range,
 a spacing prior, stronger or weaker anisotropy priors, extra uncut-height candidates, or switching
 off the tip checks.
 
 Browser parity on 30 cached keyharvest cases (clean HEAD): 30 of 30 automatic, type-given and tier
-agree. The section 27 shoulder rule is not part of this release: on the 187 fresh keyharvest photos
+agree. The section 27 shoulder rule is not part of this release: on the 187 Keyharvest records
+remaining after four possible overlaps with earlier collections were set aside,
 it moved automatic exact from 37 to 36 and type-given from 50 to 46.
+
+## 29. Label review of the keyharvest photos (December 15)
+
+### Method
+Every photo was checked by eye beside its straightened blade crop. Every record with a usable trace
+was fitted with its label and four alternatives (the decoder's reading, the label one step deeper
+and one step shallower in every cut, and the label reversed). For each source with several labels,
+every label was fitted to every photo, which finds photos that show another key from the same
+source. Where a photo shows several keys, crops were searched until one key's label fitted and the
+other's did not. The review is recorded per record in `data/keyharvest/manifest.jsonl` and
+summarised in `data/keyharvest/README.md`.
+
+### Findings
+- One label is contradicted: `SC1_41476_forums_004` shows the 25818 key from the same video (fit
+  0.019 against 0.094 for its own label). Four high-rated records give no source for the bitting and
+  their traces do not support it. All five are excluded.
+- The disputed key ID of section 28 is two different keys from one video; each photo fits only its
+  own label. The 25818 record now has its own ID.
+- The eight duplicate photos are now crops of their own targets. On the whole photo the pipeline
+  always read the A key of each BEST7 ring, so every control-key label scored as a miss. The crops
+  fit their labels (two control keys decode exactly) and the BEST7 bow-to-tip conversion holds.
+- Two multi-key photos traced the neighbouring key, not the target; crops fix both.
+- No other label was found wrong. The records where a uniformly deeper bitting fits slightly better
+  include keys checked with calipers, a factory stamp and gauge, and a stamped code cut, so those
+  misses come from the spec or blank height, not the labels.
+- Seven key counts were too low (uncut blanks in the background of a space-and-depth set, and a
+  decoder demo with eight keys laid out).
+
+Result: 147 confirmed, 39 plausible, 4 unverified and 1 contradicted; 128 records may be used for
+training, 54 for evaluation only and 9 are excluded.
+
+### Splits and the v1.3.0 score
+`pseudo_keyharvest.py` now keeps every record that shares a source, key ID, stated key or photo
+hash in one split (no source spans two splits; 115, 37 and 39 records), writes each locator label
+under the file number that was checked against the split, and gives training labels only to
+records whose `use` is `train`.
+
+The v1.3.0 models were trained on the earlier split, and 17 of the 37 usable records in the new
+test split come from sources in their training pools. On the other 20, from sources neither model
+pair saw:
+
+| Pair | Automatic | Type given |
+|---|---|---|
+| locator v7 + reader s3b (v1.2.0) | 2 of 20 | 3 of 20 |
+| locator kh1 + reader kh1 (v1.3.0) | 1 of 20 | 3 of 20 |
+
+So most of the keyharvest gain reported in section 28 came from photos of the same videos and
+posts the models were fine-tuned on. On sources they never saw, kh1 is no better than v1.2.0; with
+the web development photos (2 fewer automatic, 1 fewer with the type given) and the web test
+photos (1 fewer with the type given), it is slightly worse on independent real photos, and only KeyNet (1 more) improves. These differences are
+1 to 3 photos and within noise. The eleven cropped records read 2 of 7 BEST7 and 0 of 4 Schlage
+with the type given.

@@ -4,12 +4,12 @@ Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exac
 
 ## Shipped models (locator kh1, reader kh1)
 
-Locator kh1 and reader kh1, fine-tuned on keyharvest real photos whose stated bitting fits their traced edge (RESEARCH.md section 28). Trained on the keyharvest training split only; validation and test split photos were not trained on.
+The kh1 reader used 45 Keyharvest training records. The locator training pool also included all 24 accepted validation records. Its validation score is not held out. One test record shares a disputed key ID with a validation record in that pool. The reports count target annotations, not distinct images, and call catalog exclusions "renders" even for photos (RESEARCH.md section 28).
 
 | File | Set |
 |---|---|
-| `lkh1_khval.txt` | keyharvest validation split, 42 photos, 40 after MACS exclusion (30.0% auto / 50.0% given) |
-| `lkh1_khtest.txt` | keyharvest test split, 36 photos, 35 after MACS exclusion (17.1% auto / 34.3% given) |
+| `lkh1_khval.txt` | Keyharvest validation, 42 targets on 41 photos, 40 targets after MACS exclusion (30.0% auto / 50.0% given) |
+| `lkh1_khtest.txt` | Keyharvest test, 36 targets on 33 photos, 35 targets after MACS exclusion (17.1% auto / 34.3% given) |
 | `lkh1_realdev.txt` | web development photos, 22 supported (40.9% auto / 59.1% given; `l7s3b_realdev.txt`: 50.0% / 63.6%) |
 | `lkh1_realtest.txt` | web test photos, 34 (41.2% auto / 58.8% given; `l7s3b_realtest.txt` with the neck rule: 41.2% / 61.8%) |
 
