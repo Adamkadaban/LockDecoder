@@ -2,7 +2,20 @@
 
 Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
 
-## Shipped models (locator v7, reader s3b)
+## Shipped models (locator kh1, reader kh1)
+
+Locator kh1 and reader kh1, fine-tuned on keyharvest real photos whose stated bitting fits their traced edge (RESEARCH.md section 28). Trained on the keyharvest training split only; validation and test split photos were not trained on.
+
+| File | Set |
+|---|---|
+| `lkh1_khval.txt` | keyharvest validation split, 42 photos, 40 after MACS exclusion (30.0% auto / 50.0% given) |
+| `lkh1_khtest.txt` | keyharvest test split, 36 photos, 35 after MACS exclusion (17.1% auto / 34.3% given) |
+| `lkh1_realdev.txt` | web development photos, 22 supported (40.9% auto / 59.1% given; `l7s3b_realdev.txt`: 50.0% / 63.6%) |
+| `lkh1_realtest.txt` | web test photos, 34 (41.2% auto / 58.8% given; `l7s3b_realtest.txt` with the neck rule: 41.2% / 61.8%) |
+
+KeyNet validation with locator kh1 and reader kh1 (`eval.py keynet`): 99.5% automatic and with the type given (99.2% with v7 + s3b).
+
+## Previous shipped models (locator v7, reader s3b)
 
 Locator v7 and reader s3b, fine-tuned with `v6_wild` (tweezers, touching keys, new surfaces and finishes, extra lighting and textures) and degraded training images (RESEARCH.md section 24).
 

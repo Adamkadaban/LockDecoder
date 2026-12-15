@@ -1257,3 +1257,136 @@ instead of 25%; nothing is lost on any set. The browser decoder agrees with Pyth
 photos. The rule was shaped while looking at failures in the web test and new sets, so their gains are
 not unbiased. The open problem is the locator: on real American Lock photos it still puts the shoulder
 at the bow.
+
+## 27. Sneakey's figures, and a cut flank taken for the shoulder (December 14)
+
+### Why the paper's photos failed
+Sneakey (Laxton, Wang and Savage, CCS 2008; section 1) prints one Kwikset key, bitting 63134, at
+35, 65 and 100 feet (Figure 8), and a key decoded as 74753 (Figures 4 and 9). Figure 8's embedded
+image is 271 x 526 pixels for three panels, about 45 source pixels per blade height. The shipped
+models read 0 of 7 crops of it (each panel, each upscaled 3x as a screenshot would be, and the whole
+figure), and every reading with the type given was the true bitting shifted by one cut (31346 for
+63134).
+
+The traced edge was right; the shoulder was not. `blade_frame` took the rightmost steep step in the
+top edge near the crop start as the shoulder. In these photos the real shoulder is dim and the
+first cut is deep, so the steepest step is the first cut's flank, half a blade height past the
+shoulder. The straightening passes then moved the crop onto that flank, and the decoder, which
+searches the shoulder only 0.08 blade heights around the detected one, read every cut one position
+late. Moving the anchor back by hand fixed the first cuts.
+
+### The rule
+A shoulder has the taller bow behind it or uncut blade after it; a cut flank has uncut blade behind
+it and a cut after it. A step now counts as the shoulder only if the edge just behind it is at least
+1.05 times the blade's peak height or the edge just after it is at least 0.92 times it; otherwise the
+next step to the left is tried, and with none the crop origin (the locator's shoulder) is kept
+(`_shoulder_like` in `train/decode.py`, `shoulderLike` in `decode.ts`). Measured on the cached
+edges first: the edge behind a true shoulder is about 1.2 times the peak height on KeyNet (lowest
+1.13) and 1.10 to 1.16 on most renders; of the 11 web photos and `dev_wild` renders with less than
+1.05 behind the detected step, 9 were read wrong (all 3 web photos).
+
+Decoding both shoulders and keeping the better fit (as for the American Lock neck) changed nothing
+over the rule alone; the rule matters in the straightening passes, not in the final search.
+
+### Results
+Exact, photos whose edges or shoulder change (all others are unaffected):
+
+| Set | affected | automatic | type given |
+|---|---:|---|---|
+| KeyNet (368), BSides (9), American renders (200) | 0 | | |
+| Sneakey crops (10, seven of Figure 8) | 8 | 0 to 5 | 0 to 5 |
+| Web development (26) | 6 | +1 | +1 |
+| Web test (34) | 7 | +1 -1 | +1 -1 |
+| Second web collection (37) | 17 | +1 -1 | +1 -1 |
+| `dev_wild` (400) | 14 | +1 | +1 -1 |
+| dev18 (720) | 1 | -1 | |
+| Held-out clear (1,800) | 1 | +1 | +1 |
+| Held-out handheld (1,800) | 4 | +3 | +3 |
+| Held-out tilted (1,800) | 22 | +1 -3 | -4 |
+
+Gains include five high-confidence readings (the 65-foot Figure 8 panel, one web test photo, one
+clear and two handheld renders); no wrong reading became high confidence. Two correct
+high-confidence readings became low-confidence misses (a dev18 KW1 whose bow is barely taller than
+the blade, and a tilted KW10). Most changes on real American Lock photos come from slightly
+different crops, not from a different shoulder. Overall the rule is neutral on the existing sets
+and fixes the failure it was written for; it was shaped on the Sneakey figures, so that gain is not
+an unbiased estimate.
+
+The browser decoder agrees with Python on 152 of 153 exported cases (the Sneakey crops, the web
+photos, the affected renders and 30 KeyNet photos). The exception is the 137-pixel Figure 4 panel:
+both decoders find the same shoulder and the same fits for every other type, but the American Lock
+6-pin fit differs (Python 774168, browser 885278, both wrong at low confidence).
+
+Figures 4 and 9 still fail: Figure 4's key is 137 x 86 pixels and Figure 9 is a blurred telephoto
+inset.
+
+On the keyharvest collection the same shoulder rule lost more photos than it fixed (section 28); it
+was not shipped and remains an uncommitted working-tree change.
+
+## 28. Training on the keyharvest photos (December 15)
+
+### Data
+191 labelled real photos of 168 physical keys from the keyharvest collection. The split is by
+physical key (photos sharing a bitting or the same pixels stay together): 113 training, 42
+validation, 36 test. Of these, 76 were rejected because the stated bitting does not fit the photo's
+own traced edge (median residual above 0.012 bh, 95th percentile above 0.05 bh, or uncut height
+outside 0.85 to 1.15), 21 had no located key and 14 were BEST7 (tip-stop, skipped because the
+pseudo fit anchors cut positions at the shoulder). That left 45 training, 24 validation and 11 test
+photos.
+
+### Labels
+`train/pseudo_keyharvest.py` generalises `pseudo_keynet.py` to every shoulder-stop type. For each
+photo the pipeline produces the crop and the traced top edge; the family's spec is fitted with the
+published bitting fixed (least squares over a grid of spacing scale, shift and perspective, with
+back line and uncut height solved per column). The fitted outline becomes the reader mask (weighted
+to the blade between the shoulder and just past the last cut, plus background past the tip), and
+the four locator landmarks are projected from the fit through the crop affine back into the image.
+A `--col-tol` mode weights only the columns that fit the label, to admit photos with a localized
+defect such as a thumb over the tip; it kept 7 more training photos and was not used for the
+shipped models.
+
+Rejected labels are not noise alone: the least-squares fit leaves the blank height free, so two
+bittings that differ by one step in every cut often fit within a few hundredths of a blade height
+of each other (for example AM5 35246 reads 46357 and SC1 77453 reads 88564 on clean traces). Several
+keyharvest labels are machine-cut codes that sit one step off the photographed geometry, and
+SC4_909090 alternates 9 and 0, which no Schlage blank can be cut to.
+
+### Models
+- **locator kh1**: fine-tune of v7 on the same render mix plus the 69 keyharvest locator labels
+  (training and validation) listed 6 times, `--teacher v7 --distill 0.5 --crop-p 0.25 --degrade 0.3`,
+  6,000 steps, learning rate 4e-5.
+- **reader kh1**: fine-tune of s3b (`--two-face --ortho`, ConvNeXt-Nano width 0.5) on
+  `v1, v2_hand, v3_plated, v5_american, v6_wild`, with 35% real crops (KeyNet `pseudo_v2` plus the
+  45 keyharvest crops listed 4 times), `--teacher s3b --distill 0.5 --degrade 0.25`, 8,000 steps,
+  learning rate 6e-5.
+- A second pair (kh2) with the full render mix, `--distill 1.0` and the column-weighted labels was
+  worse on real photos (keyharvest test 27.8% given, web test 50.0% given; KeyNet not re-run) and
+  was not shipped.
+
+### Results
+Exact whole-key accuracy (every photo in each set, `eval_photos.py`):
+
+| Set | n | before auto / given | kh1 auto / given |
+|---|---:|---|---|
+| keyharvest validation | 42 | 19.0% / 33.3% | 28.6% / 47.6% |
+| keyharvest test | 36 | 8.3% / 16.7% | 16.7% / 33.3% |
+| web development (`dev_links`) | 26 | 42.3% / 53.8% | 34.6% / 50.0% |
+| web test (`test_links`) | 34 | 41.2% / 61.8% | 41.2% / 58.8% |
+| KeyNet validation | 368 | 99.2% / 99.2% | 99.5% / 99.5% |
+
+The keyharvest gains are large, but the set is small and the two older web sets each lose one or
+two photos. On the 24 validation photos whose label passed the fit gate the model reads 14 exactly
+with the type given (58%); on the 11 test photos with a passing label, 5. Reaching 99% on the
+keyharvest collection is not possible as labelled: many photos have multi-key frames, invalid or
+machine-cut labels, or a near-tied bitting the trace cannot separate, and per-type test counts are
+1 to 15. Trained on the passing labels, the model changed its reading of SC1 77453 from 88564 to
+77453 and flipped several American Lock photos between two readings one step apart, which is the
+scale the remaining decoder ambiguity lives on.
+
+Decoder screening on the cached keyharvest edges found no gain from a wider spacing-scale range,
+a spacing prior, stronger or weaker anisotropy priors, extra uncut-height candidates, or switching
+off the tip checks.
+
+Browser parity on 30 cached keyharvest cases (clean HEAD): 30 of 30 automatic, type-given and tier
+agree. The section 27 shoulder rule is not part of this release: on the 187 fresh keyharvest photos
+it moved automatic exact from 37 to 36 and type-given from 50 to 46.

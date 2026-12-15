@@ -1,0 +1,10 @@
+=== khtest
+== base
+excluded 1 renders whose bitting violates the current MACS (KW1)
+family    n   auto   lb95   phys  given   lb95    cut  auto family errors
+SC1       6  0.167  0.009  0.167  0.167  0.009  0.300  SC4:1 AM5:1 WR6:1
+KW1       7  0.000  0.000  0.143  0.429  0.129  0.457  None:2 SC1:2 WR5:2 Y1:1
+M1        1  1.000  0.050  1.000  1.000  0.050  1.000  
+AM5      15  0.133  0.024  0.133  0.333  0.142  0.387  None:3 SC1:3 BEST7:1 SC4:1 KW1:1 SA:1
+BEST7     6  0.333  0.063  0.333  0.333  0.063  0.405  
+ALL      35  0.171  0.077  0.200  0.343  0.211   worst given 0.167

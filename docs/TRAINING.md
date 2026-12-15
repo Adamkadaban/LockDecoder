@@ -101,7 +101,7 @@ Steps, learning rates and data for v1 to v4 are reconstructed from the training 
 | **locator v5** | v4 | v1, v2_hand, v2_hand3, v2_hand4, v3_plated, `--crop-p 0.25` (+ `occlude_bow`, scale 0.5–1.25) | 6,000, 1.2e-4 | previous shipped; 33/34 located on held-out `real_web` test with zoomed locate |
 | locator v6, v6b | v5 | render sets including `v5_american` | 6,000 and 3,000 | find the American neck, but KeyNet 96 to 97% (the shoulder moves on reverse-side Schlage photos); not shipped |
 | **locator v6c** | v5 | v1, v2_hand, v2_hand3, v2_hand4, v3_plated, v5_american + `loc_pseudo` listed 6 times, `--crop-p 0.25` | 3,000, 6e-5 | previous shipped; KeyNet 98.6%, `dev_american300` 97.0% given, web photos 26 of 56 given (from 24) |
-| **locator v7** | v6c | as v6c + v6_wild, `loc_pseudo` listed 12 times, `--degrade 0.3` | 6,000, 6e-5 | **latest**; KeyNet 98.6% with reader s1, `dev_wild` 83.3% given (from 76.0%) |
+| **locator v7** | v6c | as v6c + v6_wild, `loc_pseudo` listed 12 times, `--degrade 0.3` | 6,000, 6e-5 | previous shipped; KeyNet 98.6% with reader s1, `dev_wild` 83.3% given (from 76.0%) |
 | reader v1 | ImageNet | v1 (271 images) | 2,000 | pipeline check |
 | reader v2 | ImageNet | v1 (9,185 growing to 13,984) | scheduled for 60,000 at 4e-4, stopped at 21,500; checkpoint at 20,000 | synthetic only |
 | reader v3 | v2 | v1 + KeyNet pseudo-labels `pseudo_r1` (made with locator v2 and reader v2) | 12,000, 1.5e-4 | |
@@ -115,7 +115,10 @@ Steps, learning rates and data for v1 to v4 are reconstructed from the training 
 | **reader s1** | ImageNet-12k ConvNeXt-Nano, decoder `--width 0.5` | as v9, `--ortho`, `--teacher` reader v9 | 20,000, 4e-4 | previous shipped; half the size, 2.3x faster on CPU; KeyNet 98.4%, BSides 9/9, `real_web` test 26.5% given, `devtilt` 94.8% given |
 | reader s2 | s1 | + `v5_american` | 5,000 | `dev_american300` 99.0% and KeyNet 98.9% with locator v6c, but web photos 23 of 56 given (from 26); not shipped |
 | reader s3 | s1 | as s1 + v5_american, v6_wild, `--distill 0.5 --degrade 0.35` | 10,000, 1.5e-4 | KeyNet 99.5% and `dev_wild` 89.5% given with locator v7, but misplaces the blade back on some flat photos (graph-paper slides) and loses web test photos; not shipped |
-| **reader s3b** | s1 | as s1 + v5_american, v6_wild, `--distill 1.0 --degrade 0.25` | 8,000, 8e-5 | **latest**; with locator v7: KeyNet 99.2%, web photos 32 of 56 given (from 26), `dev_wild` 88.0% given |
+| **reader s3b** | s1 | as s1 + v5_american, v6_wild, `--distill 1.0 --degrade 0.25` | 8,000, 8e-5 | previous shipped; with locator v7: KeyNet 99.2%, web photos 32 of 56 given (from 26), `dev_wild` 88.0% given |
+| **locator kh1** | v7 | as v7 + keyharvest locator pseudo-labels (69 labels listed 6 times), `--teacher v7 --distill 0.5 --crop-p 0.25 --degrade 0.3` | 6,000, 4e-5 | **latest**; with reader kh1: KeyNet 99.5%, keyharvest test 16.7% auto / 33.3% given (from 8.3% / 16.7%), web test 41.2% / 58.8% (from 41.2% / 61.8%) |
+| **reader kh1** | s3b | as s3b with `v1, v2_hand, v3_plated, v5_american, v6_wild`, `--teacher s3b --distill 0.5`, `--real` = `pseudo_v2` + keyharvest reader pseudo-labels (45 crops listed 4 times), `--real-frac 0.35 --degrade 0.25` | 8,000, 6e-5 | **latest**; with locator kh1: keyharvest val 28.6% / 47.6% (from 19.0% / 33.3%), test 16.7% / 33.3% (from 8.3% / 16.7%) |
+| locator, reader kh2 | kh1 | full render mix (`v1, v2_hand, v2_hand3, v3_plated, v4_hard, v5_american, v6_wild`), `--distill 1.0`, keyharvest labels with per-column weights (52 crops) | 6,000 and 8,000, 4e-5 and 6e-5 | better render metric, worse on real photos than kh1 (keyharvest test 27.8% given, web test 50.0% given); not shipped |
 | locator, reader w25 to w100L | v7, s3b | as v7 and s3b + 25%, 50% or 100% of `v7_wide` | 6,000 and 8,000 (w100L: 12,000 and 16,000) | within a few real photos of v7 + s3b either way; not shipped (RESEARCH.md section 25) |
 | locator, reader atto | ImageNet | v1 | 30,000 and 26,000 | ConvNeXt-Atto for phones: equal on renders, 32 to 34% on real photos; dropped |
 
@@ -161,6 +164,8 @@ S=../data/synth; PP=$P,$P,$P,$P,$P,$P,$P,$P,$P,$P,$P,$P
 
 Pseudo-labels (`train/pseudo_keynet.py`): for each fine-tuning photo the pipeline traces the edge, the exact spec outline of the known bitting is fitted to it, and only fits that pass a residual gate become labels. Pixels far from the fitted outline get zero weight.
 
+`train/pseudo_keyharvest.py MANIFEST IMAGE_DIR OUT_DIR` does the same for the keyharvest labelled photos (all shoulder-stop types) and also writes locator labels (landmarks projected from the fit through the crop affine). It splits by physical key into train, val and test (60/20/20 by key hash; rows sharing a bitting hash or a pixel hash stay together) and writes reader crops only for photos whose bitting fits their traced edge. Best7 (tip-stop) is skipped because the pseudo fit anchors cut positions at the shoulder.
+
 A 12,000-step reader run takes about 1.75 h; the locator takes about 0.4 s per step. The reader's validation reports root-depth error in mm, the fraction of roots within half a depth step and, for two-face readers, the far-face offset error. These are render metrics. Whether a model shipped was always decided on real photos (BSides, KeyNet and the web development photos).
 
 ## Decoder
@@ -188,6 +193,7 @@ LD_CACHE_ONLY=1 ../.venv/bin/python cache_bench.py ../data/synth/big_clear_s100 
 - Decoder variants: `bench_decoder.py CACHE... --variants JSON [--per-family N]` scores settings (as `family_report.py --variants`) on the same cached edges in one worker pool, with gains and losses against the first variant and the share and errors of high-confidence results. Do not change `decode.py` or `dpdecode.py` on the machine while a run is in progress.
 - Real-photo misses: `truth_fit.py PHOTO_DIR OUT_DIR` draws the photo with the four landmarks, the straightened crop with the true and decoded outlines on the cut gauge, and the traced edge, and says whether the truth fits worse (edge, datum or spec) or better (search); `datum_report.py CACHE...` lists the datum offset and depth-scale ratio each needs. `spec_fit.py CACHE... --families AM,AM5` rescales a type's blank and reports how well the labelled bitting fits and how many photos decode exactly at each scale; a right spec fits best at 1.
 - Unlabelled photos: `web_pseudo.py` (cache, then `stamp_ocr.py`, select, labels) writes locator and reader labels for photos whose stamped code fits the traced edge for one physical key; see RESEARCH.md section 26.
+- Labelled real photos for training: `pseudo_keyharvest.py MANIFEST IMAGE_DIR OUT_DIR [--only train,val] [--col-tol 0.02]` writes manuscript-style reader crops (`reader_train`, `reader_val`, `reader_test`) and locator labels (`loc`), split by physical key; see RESEARCH.md section 28.
 - Stamped codes: `stamp_data.py` (KeyNet head crops), `stamp_ocr.py` (PP-OCRv4 through RapidOCR, run from a separate environment with `rapidocr_onnxruntime`), `stamp_check.py CACHE OCR.json --tol 0.003` (accept a stamp only if it fits the traced edge).
 - `LD_TTA=1` (every read) or `LD_TTA=final` (final read) averages the reader over four half-pixel crop shifts.
 - Diagnostics: `oracle_decode.py` decodes the true outline in the pipeline's own crop (is it the decoder or the reader?), `reader_edge_error.py` and `station_bias.py` measure the traced edge, `tilt_oracle.py` decodes with the true tilt, `debug_one.py` plots one decode, and `analyze_failures.py` and `decoder_lab.py` slice KeyNet results by image property.
