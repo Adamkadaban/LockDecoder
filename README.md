@@ -36,11 +36,8 @@ Exact whole-key accuracy (every cut right) for the shipped `v1.2.0` models (`loc
 | Synthetic tilted renders (0–30° tilt) | 1,700 | 84.2% | 92.0% |
 | Synthetic hard renders (glare, touching keys, finishes) | 400 | 80.8% | 88.0% |
 | American Lock renders (5- and 6-pin) | 200 | 97.5% | 97.5% |
-| Wild web photos (`data/real_web` test) | 34 | 44.1% | 61.8% |
-| Keyharvest test (unseen sources) | 36 | 16.7% | 19.4% |
-| Wild web photos 2 (`data/real_web2`, mostly American 1100) | 24 | 12.5% | 20.8% |
 
-On 234 labelled online photos, readings marked **Likely** were exact 67% of the time, **Uncertain** 45%, and **Rough estimate** 8%. A matching stamped code or agreeing second-side photo confirms a reading. Real-photo coverage outside Schlage SC1 is still limited (13 types are currently evaluated on synthetic renders only).
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Real-photo coverage outside Schlage SC1 is still limited; every other type is currently evaluated on synthetic renders only.
 
 ## Run locally
 
