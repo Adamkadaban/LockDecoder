@@ -20,11 +20,14 @@ def save(out, name, img, truth, family):
 what, out = sys.argv[1], Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 if what == "pxl":
-    full = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(
-        ROOT / "data/photos/bsides_SC1_78358.jpg")).convert("RGB")), cv2.COLOR_RGB2BGR)
+    # The BSides photo is personal and not in the repository; its file name carries the label:
+    # data/photos/bsides_<type>_<bitting>.jpg.
+    src = sorted((ROOT / "data/photos").glob("bsides_*.jpg"))[0]
+    _, family, code = src.stem.split("_")
+    full = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(src)).convert("RGB")), cv2.COLOR_RGB2BGR)
     for sz in (8160, 6000, 5000, 4000, 3000, 2500, 2000, 1600, 1400):
         img = full if sz == 8160 else cv2.resize(full, None, fx=sz / 8160, fy=sz / 8160, interpolation=cv2.INTER_AREA)
-        save(out, f"pxl_{sz}", img, [7, 8, 3, 5, 8], "SC1")
+        save(out, f"pxl_{sz}", img, [int(c) for c in code], family)
 else:
     for f in sorted((ROOT / "data/synth/clear_v1").glob("*.json")):
         lab = json.loads(f.read_text())

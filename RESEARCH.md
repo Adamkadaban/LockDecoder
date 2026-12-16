@@ -417,7 +417,7 @@ sub-millimetre measurement, not rendering throughput.
 
 0. Real development set first. A small known-bitting set from you (a few
    keys, tilted and flat, cluttered and clean), plus KeyNet and your existing
-   Schlage photo (78358). Keep separate physical keys untouched for the
+   Schlage photo (the BSides key). Keep separate physical keys untouched for the
    final test.
 1. Oracle-geometry experiment. Hand-place the shoulder and blade-back
    landmarks on the real dev photos (oracle pose), rectify, and run a reader
@@ -686,8 +686,9 @@ Following the plan in section 16. Development data only; the held-out web photos
   misses were of this kind.
 
 ### Confidence
-The BSides key reads 78358 or 78369 depending on small crop changes (reader and locator versions,
-photo size): a worn key between two bittings that need slightly different alignments. Per-cut
+The BSides key reads its true bitting or one with the last two cuts a step deeper, depending on
+small crop changes (reader and locator versions, photo size): a worn key between two bittings that
+need slightly different alignments. Per-cut
 margins at the chosen alignment did not see this, so the app showed a wrong code at high
 confidence. The exact search now also records the best different bitting at any alignment it
 visited (`alt_margin`, `alt_codes`); the confidence tier uses it, and the app names that bitting and
@@ -726,7 +727,8 @@ Automatic: clear 98.3% (99.0% counting decodes of a physically identical spec), 
 
 Real photos: KeyNet single photos 76.6% exact (previous models 67.7% with the same decoder;
 front 89.7%, two sides 92.9%, high confidence on 65% at 99.2% exact). Web development photos 10 of
-20 type given. BSides 3 of 9 sizes 78358, otherwise 78369 with 78358 shown as the second reading,
+20 type given. BSides 3 of 9 sizes exact, otherwise the last two cuts a step deep with the true bitting shown
+as the second reading,
 none at high confidence.
 
 ### What would move the real-photo number

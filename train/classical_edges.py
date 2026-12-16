@@ -42,8 +42,8 @@ def load_image(set_name, stem):
         f = next(p for p in d.iterdir() if p.stem == stem)
         return cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(f)).convert("RGB")), cv2.COLOR_RGB2BGR)
     if set_name == "bsides":
-        full = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(ROOT / "data/photos/bsides_SC1_78358.jpg"))
-                                     .convert("RGB")), cv2.COLOR_RGB2BGR)
+        src = sorted((ROOT / "data/photos").glob("bsides_*.jpg"))[0]  # personal photo, not in the repository
+        full = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(src)).convert("RGB")), cv2.COLOR_RGB2BGR)
         sz = int(stem.split("_")[1])
         return full if sz == 8160 else cv2.resize(full, None, fx=sz / 8160, fy=sz / 8160, interpolation=cv2.INTER_AREA)
     d = {"devtilt": "dev_tilt", "dev18": "dev18", "devhand": "dev_hand"}[set_name]

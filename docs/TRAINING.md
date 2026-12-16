@@ -28,7 +28,7 @@ Long jobs ran as `systemd-run --user --unit=NAME -p MemoryMax=20G ...`, so that 
 - **Real web photos.** 60 photos of 41 keys with stated bitting, from YouTube frames, blog and forum posts, a GitHub project report and conference slides. Only labels, source URLs, evidence and the split are in the repo (`data/real_web/`); the images belong to their creators.
 - **Trained models.** Attached to the GitHub release (see the README), or rebuilt with the commands below.
 
-The BSides photo is in the repo (`data/photos/bsides_SC1_78358.jpg`): one real worn Schlage SC1, bitting 78358, 8160 px, held in the fingers. It is evaluated at 9 sizes from 1400 to 8160 px (`train/cache_photos.py pxl`). These are views of one key, not independent evidence.
+The BSides photo, one real worn Schlage SC1 held in the fingers at 8160 px, is a personal photo and is not in the repository. `train/cache_photos.py pxl` reads it from `data/photos/bsides_<type>_<bitting>.jpg` and evaluates it at 9 sizes from 1400 to 8160 px. These are views of one key, not independent evidence.
 
 ## Rendered data
 
