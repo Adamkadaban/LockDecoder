@@ -46,12 +46,19 @@ async function init(base: string, forceWasm = false) {
   await locator.run({ input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
   await reader.run({ input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
   initTimings.warmup = performance.now() - t;
-  // The stamped-code reader is optional: it loads after the decoder is ready, and a photo read
-  // before it finishes (or if it fails to load) is decoded without it.
-  void Promise.all([fetchWithProgress(`${base}models/stamp_det.onnx`, () => {}), fetchWithProgress(`${base}models/stamp_rec.onnx`, () => {})])
+  // The stamped-code reader is optional: it loads after the decoder is ready. A photo read while it
+  // is still loading waits for it at the stamp step (see run); if it fails to load, photos are
+  // decoded without it.
+  stampLoading = Promise.all([fetchWithProgress(`${base}models/stamp_det.onnx`, () => {}), fetchWithProgress(`${base}models/stamp_rec.onnx`, () => {})])
     .then(([det, rec]) => stampReader.load(det, rec, opts))
     .catch(() => {});
 }
+
+let stampLoading: Promise<void> = Promise.resolve();
+// Longest wait at the stamp step for the stamped-code reader to finish loading. Matching runs in the
+// meantime, so the wait rarely adds time; without it, the same photo read in the first seconds after
+// the page opens could get a different answer.
+const STAMP_LOAD_WAIT_MS = 10000;
 
 async function fetchWithProgress(url: string, onp: (p: number) => void): Promise<Uint8Array> {
   const res = await fetch(url);
@@ -265,6 +272,7 @@ async function run(bmp: ImageBitmap, id: number): Promise<PipelineResult> {
   // The client starts matching key types on these edges while the stamped code is read below.
   postMessage({ type: 'edges', id, top, bot, pxPerBh, farOffset });
   let stamp: StampCandidate[] = [];
+  if (!stampReader.ready) await Promise.race([stampLoading, new Promise((r) => setTimeout(r, STAMP_LOAD_WAIT_MS))]);
   if (stampReader.ready) {
     try { stamp = await stampReader.read(headCrop(img, M)); } catch { stamp = []; }
   }
