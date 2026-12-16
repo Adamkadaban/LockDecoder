@@ -26,21 +26,23 @@ Automotive double-sided and laser/track keys are not supported.
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `locator v7` + `reader s3b` models (release v1.2.0). Full per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `locator v7` + `reader s3b` models (release v1.2.0) with the current decoder. Full per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Automatic | Type given |
 |---|---:|---:|---:|
 | KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 99.2% | 99.2% |
-| Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.5% | 99.5% |
-| Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 97.0% | 98.9% |
-| Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.7% | 92.0% |
-| Held-out hard renders (tweezers, touching keys, printed finishes) | 400 | 81.8% | 88.0% |
+| Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.3% | 99.5% |
+| Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 96.5% | 98.9% |
+| Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.2% | 92.0% |
+| Held-out hard renders (tweezers, touching keys, printed finishes) | 400 | 80.8% | 88.0% |
 | American Lock renders (5- and 6-pin, long necks) | 200 | 97.5% | 97.5% |
-| Public web photos, test split (`data/real_web`) | 34 | 41.2% | 61.8% |
-| Keyharvest test records from sources no model was trained on (`data/keyharvest`) | 20 | 10.0% | 15.0% |
+| Public web photos, test split (`data/real_web`) | 34 | 44.1% | 61.8% |
+| Keyharvest test split, sources no shipped model was trained on (`data/keyharvest`) | 36 | 16.7% | 19.4% |
 | Public web photos, second collection (`data/real_web2`, mostly American Lock 1100) | 24 | 12.5% | 20.8% |
 
-The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos influenced decoder, catalog and model choices ([RESEARCH.md sections 23, 24 and 26](RESEARCH.md)).
+The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos influenced decoder, catalog and model choices ([RESEARCH.md sections 23, 24 and 26](RESEARCH.md)). The decoder now favours Kwikset over the rarer Weiser types, which costs a few Weiser renders and fixes Kwikset photos read as Weiser ([RESEARCH.md section 30](RESEARCH.md)).
+
+Each reading comes with a confidence tier fitted on real photos. On the 234 labelled photos found online (web and Keyharvest), readings marked Probably right were exact 67% of the time, Unsure 45% and Rough estimate 8%. A code stamped on the key that fits the traced cuts, or a photo of the other side that agrees, confirms a reading.
 
 Release v1.3.0 (`locator kh1` + `reader kh1`, fine-tuned on Keyharvest photos) was withdrawn: on Keyharvest test records from sources it never saw it read 1 of 20 automatically and 3 of 20 with the type given, against 2 and 3 for v1.2.0, and it was slightly worse on the web photos ([RESEARCH.md sections 28 and 29](RESEARCH.md)).
 
@@ -59,6 +61,7 @@ npm run dev
 
 - [`docs/HISTORY.md`](docs/HISTORY.md): how LockDecoder was developed, what worked, and what didn't
 - [`docs/TRAINING.md`](docs/TRAINING.md): synthetic rendering, dataset recipes, and model training commands
+- [`docs/PHOTOS.md`](docs/PHOTOS.md): contributing photos of keys with known codes
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): codebase layout, adding a key type, training, and browser parity
 - [`web/README.md`](web/README.md): web app internals, WASM SIMD build, and test scripts
 - [`RESEARCH.md`](RESEARCH.md): detailed experiment logs and design notes

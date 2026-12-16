@@ -8,7 +8,7 @@ LockDecoder splits perception (learned) from key geometry (exact specs):
 
 1. **Locate (`train/models.py:Locator`, `web/src/lib/infer.worker.ts`)**: ConvNeXt-Tiny predicts 4 blade landmarks (`shoulder_bit`, `shoulder_back`, `back_tip`, `tip`) on a 512×512 letterboxed image. When the key is small or landmark confidence is borderline, a second zoomed pass crops around the initial detection and keeps the sharper result.
 2. **Straighten (`train/common.py:crop_affine`, `web/src/lib/geometry.ts`)**: Resamples the original full-resolution photo into a 768×320 canonical strip (`180 px` per blade height) with the vertical axis kept perpendicular to the blade back (`ortho=True`).
-3. **Read (`train/models.py:UNet`, `train/train_reader.py`)**: A distilled two-face U-Net (`reader s1`, 32 MB) traces two amodal masks in the canonical strip: channel 0 is the near-face blade outline; channel 1 is the far-face outline, whose offset from the near face measures long-axis camera tilt (`tan θ = far_offset / thickness_ratio`). Steps 2–3 iterate twice to re-center on the traced blade, then do a final read at `0.55` source px/crop px (~99 source px per blade height).
+3. **Read (`train/models.py:UNet`, `train/train_reader.py`)**: A distilled two-face U-Net (`reader s3b`, 32 MB) traces two amodal masks in the canonical strip: channel 0 is the near-face blade outline; channel 1 is the far-face outline, whose offset from the near face measures long-axis camera tilt (`tan θ = far_offset / thickness_ratio`). Steps 2–3 iterate twice to re-center on the traced blade, then do a final read at `0.55` source px/crop px (~99 source px per blade height).
 4. **Decode (`train/decode.py`, `train/dpdecode.py`, `web/src/lib/decode.ts`, `dp.ts`, `web/wasm/dpcore.c`)**: Matches the 1D cut edge against every type in `engine/catalog.json`. Over an alignment grid `(sx, dx, k)`, a Viterbi dynamic program finds the globally optimal MACS-valid bitting at every grid point (running in WebAssembly SIMD across up to 6 workers in the browser). Types are ranked by fit residual, a mild frequency prior, and high-resolution geometric plausibility.
 5. **Stamped code (`web/src/lib/stamp.ts`, `train/stamp_check.py`)**: Optional on-device OCR (`stamp_det.onnx`, `stamp_rec.onnx`) reads digits stamped on the bow and accepts them only when valid for the key type and consistent with the traced cut edge.
 
@@ -61,7 +61,7 @@ Check that projected outlines align with the rendered key face, exposures are no
 
 See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 
-- **Never tune on held-out test sets.** Use `data/synth/dev_*`, `data/keynet` (`val`), and `data/real_web` (`split == "dev"`) for development. Keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) and `data/real_web` (`split == "test"`) strictly for final scoring. (The `real_web` test split was used to choose the December 3 changes, RESEARCH.md section 23, so new real photos are needed for an untouched test.)
+- **Never tune on held-out test sets.** Use `data/synth/dev_*`, `data/keynet` (`val`), and `data/real_web` (`split == "dev"`) for development. Keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) and `data/real_web` (`split == "test"`) strictly for final scoring. (The `real_web` test split was used to choose the December 3 changes, RESEARCH.md section 23, so new real photos are needed for an untouched test.) Keyharvest records (`data/keyharvest/manifest.jsonl`) are split by source in `train/kh_split.py`: `train` and `val` are development photos, `test` is scored once per candidate. They are not openly licensed, so they are used for evaluation only; the shipped models train on renders and KeyNet.
 - **Avoid cyclic sampling bugs.** Benchmarks rendered with `FAMILY_CYCLE=1` cycle across all families in order; never take a stride that shares a factor with the family count (e.g. `1/6` of 18 only hits 3 families). Score the full set or use a balanced per-family sample.
 - **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet and `real_web` before promoting a checkpoint:
   ```bash
@@ -70,6 +70,12 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
     ./eval_all.sh my_tag keynet realdev
   ../.venv/bin/python family_report.py ../runs/analysis/my_tag/keynet --rowcache
   ```
+  Real photos come from few sources each (a video, a post, a listing), so compare models with source-clustered intervals and a paired test rather than raw percentages:
+  ```bash
+  ../.venv/bin/python bench_decoder.py ../runs/analysis/my_tag/kh_dev ../runs/analysis/my_tag/realdev --rows ../runs/analysis/my_tag/rows
+  ../.venv/bin/python eval_report.py ../runs/analysis/shipped/rows/*.jsonl --vs ../runs/analysis/my_tag/rows/*.jsonl --kh-splits train,val --by-type --tiers
+  ```
+  After a model or decoder change, refit the confidence tiers on the development rows with `calibrate.py` (TRAINING.md, Evaluation) and copy its coefficients into `decode.py` and `decode.ts`.
 - **Exporting ONNX for the browser:**
   ```bash
   cd train

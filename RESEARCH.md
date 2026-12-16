@@ -1321,7 +1321,7 @@ Figures 4 and 9 still fail: Figure 4's key is 137 x 86 pixels and Figure 9 is a 
 inset.
 
 On the keyharvest collection the same shoulder rule lost more photos than it fixed (section 28); it
-was not shipped and remains an uncommitted working-tree change.
+was not shipped and is kept on the branch `experiment/shoulder-rule`.
 
 ## 28. Training on the keyharvest photos (December 15)
 
@@ -1462,3 +1462,165 @@ the web development photos (2 fewer automatic, 1 fewer with the type given) and 
 photos (1 fewer with the type given), it is slightly worse on independent real photos, and only KeyNet (1 more) improves. These differences are
 1 to 3 photos and within noise. The eleven cropped records read 2 of 7 BEST7 and 0 of 4 Schlage
 with the type given.
+
+## 30. Clustered evaluation, an edge-position loss, calibrated confidence and choosing a key (December 15)
+
+### Protocol
+v1.2.0 (locator v7, reader s3b) is served again (v1.3.0 was withdrawn, section 29). Development
+photos (DEV) are the Keyharvest training and validation splits (records whose `use` is not
+`exclude`) and the web development photos: 164 photos from 105 sources. The test photos (TEST) are
+the Keyharvest test split (36 photos, 17 sources) and the web test photos (34 photos, 28 sources),
+scored once per candidate. KeyNet (368 photos, 184 keys) is reported separately. Keyharvest photos
+are evaluation only.
+
+`train/eval_report.py` reads per-photo rows (`bench_decoder.py --rows`). Intervals are 95% cluster
+bootstraps over sources (a video, post or listing; both faces of a KeyNet key), and a paired
+comparison counts the photos only one model reads exactly, with a paired cluster-bootstrap interval
+and an exact McNemar test. `family_report.py` rows now carry the confidence features.
+
+| v1.2.0 | photos (sources) | automatic | type given |
+|---|---|---|---|
+| DEV | 164 (105) | 28.0% [20.0, 35.4] | 37.2% [28.3, 45.4] |
+| Keyharvest test | 36 (17) | 16.7% [6.7, 32.1] | 19.4% [9.3, 34.8] |
+| Web test | 34 (28) | 41.2% [23.7, 61.3] | 61.8% [41.0, 83.3] |
+| KeyNet | 368 (184) | 99.2% [98.1, 100] | 99.2% [98.1, 100] |
+
+### Where DEV readings go wrong
+Of the 164 DEV photos, 46 are exact. 62 are read as the wrong key type (15 of them exact with the
+type given), 20 give no reading, 21 have every cut, or all but one, one or more steps off in the
+same direction (16 deeper, 5 shallower), and 15 have other bitting errors. The most common type
+confusion is Kwikset KW1 read as Weiser WR5 (9 photos, 6 of them exact with the type given; 5 were
+rated high confidence by the old tier rule). The uniform shifts are the datum trade-off of section
+23: the deeper readings fit with a datum offset of +0.019 bh (median; exact readings +0.002) at the
+same spacing scale, so the true bitting would need about -0.03 bh. The traced cuts sit between two
+depth steps, slightly closer to the deeper one.
+
+### Decoder screening
+On DEV, with the cached v1.2.0 edges (`bench_decoder.py`): the section 27 shoulder rule changed no
+exact reading (2 more right key types); a stronger high-resolution datum prior (`BETA_HIRES` 3) won
+1 automatic reading, 10 lost 7 net; `BETA_PRIOR` 1, no shift moves and `ANISO_PRIOR` 1 changed
+nothing. These settings act on the coarse search; the final codes come from the exact search
+(`dpdecode.py`), and no type-given reading changed.
+
+The exact search's own settings did not help either. A datum prior (`dpdecode.DP_BETA_PRIOR`) of 0
+instead of 0.3 won 2 automatic readings and lost 1 (3 and 3 with the type given); 3.0 lost 5 net
+automatic and 7 net type-given readings; centring the prior on the depth scale lost 1 and 2; a
+weaker depth-to-spacing prior (`DP_A_PRIOR` 0.3) and switching off the loose depth scale for types
+whose plateau can vanish (`NO_PLATEAU_DROP`) changed nothing.
+
+### A stronger Weiser prior
+Weiser WR5 and WR6 have ten depths 0.018 in apart, cut with a 100 degree cutter and a 0.090 in flat;
+Kwikset KW1 has seven depths 0.023 in apart, a 90 degree cutter and a 0.080 in flat, at almost the
+same spacing. A rounded or blurred Kwikset cut fits the finer grid and wider cutter, and WR5 cost
+only 0.001 in score (prior 0.002 times `PRIOR_SCALE` 0.5), half the cost of an unlisted type.
+Raising the WR5 and WR6 priors:
+
+| Prior | DEV automatic | dev18 WR5, WR6, KW1, KW10 (152) | `dev_wild` same types (84) |
+|---|---|---|---|
+| 0.002 (WR6 unlisted, 0.004) | 46 | 98.0% | 89.3% |
+| 0.008 | +2, -0 | | |
+| 0.012 | +4, -0 | 96.7% (2 lost) | 84.5% (4 lost) |
+| 0.020 | +6, -0 | 92.8% (8 lost) | 76.2% (11 lost) |
+
+No type-given reading changes. Every render lost is a Weiser key read as Kwikset; no render was won.
+The renders sample every type equally, while Kwikset keys far outnumber Weiser keys in the United
+States, so 0.012 ships (`decode.py` and `decode.ts`). `dev_wild` was used here to price the prior,
+and the smaller value was chosen because of it. On TEST the prior won 1 web photo and lost none;
+KeyNet did not change. On the held-out renders (17 types, as in the README) automatic exact
+went from 98.5% to 98.3% (clear), 97.0% to 96.5% (handheld) and 84.7% to 84.2% (tilted), and
+`dev_wild` from 81.8% to 80.8%: 3, 8 and 11 held-out Weiser renders read as Kwikset, while 2 tilted
+WR6 renders that read as WR5 are now right, since both Weiser types have the same prior. Type
+given is unchanged on every set.
+
+### Edge-position loss for the reader
+BCE and Dice score pixels, while the decoder reads only the near face's top and bottom edge per
+column. `train_reader.py --edge-w W` adds the position error of both edges in pixels: within 4 rows
+either side of each true edge, the predicted edge is the band start plus the background rows (top)
+or blade rows (bottom) in the band, with a smooth L1 loss over columns where the blade is present.
+Two runs continued s3b with its recipe for 8,000 steps (learning rate 6e-5): `reader_c1` as a
+control and `reader_e1` with `--edge-w 0.1`. On the render validation set c1 ended at 0.068 mm root
+error (97.0% within half a step), e1 at 0.085 mm (94.4%).
+
+| With locator v7 | DEV automatic | DEV type given | KeyNet |
+|---|---|---|---|
+| s3b (v1.2.0) | 28.0% [20.0, 35.4] | 37.2% [28.3, 45.4] | 99.2% |
+| c1 (control) | 28.7% [21.0, 35.8] | 36.6% [27.7, 44.8] | 99.5% |
+| e1 (edge loss 0.1) | 22.6% [15.8, 29.3] | 31.1% [23.3, 38.8] | 99.5% |
+
+c1 against s3b: 5 against 4 photos only one reads (automatic), 6 against 7 (type given), p = 1.
+e1 against c1: 7 against 17 (automatic, -6.1 points [-11.9, 0.0], p = 0.06) and 9 against 18 (type
+given, p = 0.12). The loss matches the integral of the probability across the edge, while
+`keyprofile.edges` reads the 0.5 crossing; an asymmetric probability ramp satisfies one and moves
+the other, which may be why the render error rose too. Neither reader ships, and TEST was not run
+for them.
+
+### Confidence tiers
+The previous tiers were rules tuned on renders, the BSides photo and KeyNet. With the v1.2.0
+decoder, the high tier was exact 57% of the time on DEV and the medium tier 60%, so the two did not
+separate, while KeyNet's high tier was 99.7% exact. `train/calibrate.py` fits a logistic model of an exact automatic reading on
+four features of the top two results (log fit error, log smallest margin of any single cut or of the
+best different bitting, log score gap to the next key type, log resolution), with five-fold
+cross-validation grouped by source and repeated over five fold assignments; KeyNet photos get a
+quarter weight. The thresholds are set on the real photos: high where the readings at or above it
+were exact at least 65% of the time, low where the readings below it were exact at most 10% of the
+time. No combination of these and other features (the margin-to-error ratio, the datum offset and
+depth scale, whether the type is Schlage or Kwikset) separated a tier near 90% on real photos: the
+10 real photos with the highest cross-validated probability were exact 7 or 8 times.
+
+With the Weiser prior, the model is `[-8.1213, -2.8126, 0.4195, 0.4355, 0.2617]` (intercept, then
+the four features), high from 0.5722 and medium from 0.3018 (`CONF_BETA`, `CONF_HIGH`,
+`CONF_MEDIUM` in `decode.py` and `decode.ts`). Exact automatic readings per tier, among photos
+with a reading:
+
+| Tier | DEV, cross-validated | TEST, frozen | both |
+|---|---|---|---|
+| high | 40 photos, 65.0% | 17, 70.6% | 57, 66.7% |
+| medium | 37, 45.9% | 18, 44.4% | 55, 45.5% |
+| low | 67, 10.4% | 33, 3.0% | 100, 8.0% |
+
+TEST was scored once, after the model and thresholds were fixed. By set, the high tier was exact
+on 8 of 9 web test photos and 4 of 8 Keyharvest test photos. On KeyNet (cross-validated) 366 of 368
+photos are high, 99.5% of them exact. The old rule with the Weiser prior, for comparison: high 28
+DEV photos at 67.9%, medium 32 at 59.4%, low 84 at 14.3%.
+
+Browser parity with the shipped decoder: 116 of 116 exported cases (30 Keyharvest DEV photos, 30
+KeyNet photos, the 26 web development photos and 30 Weiser and Kwikset renders of dev18) agree on
+the automatic decode, the type-given decode and the tier.
+
+All 234 labelled real photos (DEV and TEST) read 30.3% exact automatically and 38.0% with the type
+given, against 99.2% on KeyNet.
+
+### The web app
+- **Verdicts.** Only evidence beyond the fit confirms a reading: a stamped code that fits the traced
+  edge ("Matches the stamped code"), or two photos giving the same type and code ("Both photos give
+  this code"), counted only for a verified spec and when neither photo is in the low tier. Otherwise
+  the verdict is the tier: "Probably right", "Unsure" or "Rough estimate", with one line naming the
+  weakest cuts and the next step, and a link to the measured rates. When two photos disagree, neither
+  is "Probably right" unless the other is a rough read. A rough estimate leads with a retake; the
+  photo of the other side is offered only where it can help.
+- **How often is a reading right?** The footer, now also on results, lists the rates above (234
+  photos found online: 30% exact, 38% with the type picked, 67%, 45% and 8% by tier; KeyNet 99%),
+  marking the row of the reading on screen.
+- **Choosing a key.** In a photo with several keys, the whole-photo view outlines the key that was
+  read; tapping or clicking another blade reads that one. The locator searches a window of three
+  spreads around the point (the spread is 0.55 lengths of the blade read first, at least 6% of the
+  shorter image side) and takes, for each landmark, the heatmap peak with the best score after a
+  log-Gaussian distance penalty. On the
+  SC1_37632 forum photo the first reading is the stamped 53452 key. Taps on the right-hand key read
+  that key, but as American Lock 1100: 26521, or the stamped 37632, depending on where on the blade
+  the tap lands. Its traced edge, measured as tilted about 32 degrees, fits the American Lock spec
+  better than Schlage's.
+- **A stamped code valid for several types.** The stamp check took the first candidate type, in fit
+  order, whose cuts fit the stamped digits; it now keeps the best stamped fit, stopping at types
+  whose unconstrained fit is already worse. On the sample photos (three KeyNet, BSides, two web)
+  nothing changed.
+- **Stamped codes on the first photo.** The stamped-code reader loads after the decoder, and a photo
+  read in the first seconds skipped it, so the same photo could read differently depending on when
+  it was opened (SC1_37632: 42341 without the stamp, one step off on every cut, against 53452 with
+  it). The worker now waits for it at the stamp step, at most 10 s, while matching runs.
+- **Landing and recovery.** The landing page says which keys are supported and that photos stay on
+  the device; the tips come before the drawing on phones; the no-key page says that car and
+  laser-cut keys are not supported.
+- Two models (gpt-6.2-astra and claude-opus-5.5) reviewed screenshots of the landing, result, low
+  and no-key states on desktop and phone in two rounds; the changes above address their findings,
+  and the second round found no blocking issues. The key-type select stays below the photo.

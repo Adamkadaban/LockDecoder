@@ -6,6 +6,8 @@ Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exac
 
 Locator v7 and reader s3b, fine-tuned with `v6_wild` (tweezers, touching keys, new surfaces and finishes, extra lighting and textures) and degraded training images (RESEARCH.md section 24).
 
+The files below were made with the earlier decoder. The current decoder (December 15) gives Weiser WR5 and WR6 a prior of 0.012 instead of 0.002 (WR6 was unlisted, 0.004), which only changes readings in which a Weiser type competes, and replaces the confidence tiers with a model fitted on real photos (RESEARCH.md section 30). With it: KeyNet 99.2% / 99.2% and the second web collection 12.5% / 20.8% are unchanged; web test photos 44.1% / 61.8% (one more automatic); `dev_wild` 80.8% / 88.0%; held-out clear 98.3% / 99.5%, handheld 96.5% / 98.9%, tilted 84.2% / 92.0% (every reading lost is a Weiser render read as Kwikset). Development and test photos, with source-clustered intervals: RESEARCH.md section 30.
+
 | File | Set |
 |---|---|
 | `l7s3b_keynet.txt` | KeyNet, 368 photos (99.2% auto / 99.2% given) |
