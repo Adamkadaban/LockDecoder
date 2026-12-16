@@ -20,7 +20,6 @@ logs/
 *.log
 
 # Real web photos belong to their creators: only manifests, labels and the split are kept
-/keyharvest/images/
 /data/keyharvest/images/
 data/real_web/**/*.jpg
 data/real_web/**/*.jpeg
@@ -38,7 +37,6 @@ data/web_unlabelled/**/*.png
 # Spec references that are not ours to redistribute (sources listed in data/specs_src/README.md)
 data/specs_src/*.pdf
 data/specs_src/*.html
-data/specs_src/kbs.txt
 
 # Early prototype outputs
 spike/assets/
@@ -51,4 +49,3 @@ spike/ui/
 *.h5
 
 .DS_Store
-data/specs_src/bw_pinning.txt
