@@ -214,20 +214,25 @@ export class Decoder {
     if (!stamp.length || !rows.length) return rows;
     // A code stamped on the head: check it against the best type and the types with that many cuts that
     // fit nearly as well (a padlock's stamped code can name a type that ranks below several
-    // similar-looking ones). A stamped type within STAMP_FAMILY_GAP of the best leads.
+    // similar-looking ones). The same digits can be valid for several types, so the best stamped fit
+    // wins; a type whose unconstrained fit is already worse cannot beat it. A stamped type within
+    // STAMP_FAMILY_GAP of the best leads.
     const lens = new Set(stamp.map((s) => s.length));
     const check = [rows[0], ...rows.filter((r) => r !== rows[0] && r.score <= rows[0].score + STAMP_WINDOW
       && lens.has(FAMILIES.find((f) => f.id === r.family)!.pins)).slice(0, STAMP_CHECKS)];
+    let found: Decode | null = null;
     for (const r of check) {
+      if (found && r.score >= found.score) break;
       const [s] = await fixed(r.family);
-      if (!s?.stamped) continue;
-      const i = rows.findIndex((x) => x.family === r.family);
-      rows[i] = s;
-      if (i === 0 || s.score <= rows[0].score + STAMP_FAMILY_GAP) {
+      if (s?.stamped && (!found || s.score < found.score)) found = s;
+    }
+    if (found) {
+      const i = rows.findIndex((x) => x.family === found!.family);
+      rows[i] = found;
+      if (i === 0 || found.score <= rows[0].score + STAMP_FAMILY_GAP) {
         rows.splice(i, 1);
-        rows.unshift(s);
+        rows.unshift(found);
       }
-      break;
     }
     return rows;
   }
