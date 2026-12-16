@@ -80,7 +80,7 @@ function resFactor(ppb?: number): number {
   return Math.min(16, Math.max(1, (ppb / 45) ** 2));
 }
 
-const PRIOR: Record<string, number> = { KW1: 0, SC1: 0, KW10: 0.001, SC4: 0.001, WR5: 0.002, Y1: 0.003, M1: 0.003 };
+const PRIOR: Record<string, number> = { KW1: 0, SC1: 0, KW10: 0.001, SC4: 0.001, WR5: 0.012, WR6: 0.012, Y1: 0.003, M1: 0.003 };
 
 const DEFAULT_THICKNESS = 0.080; // in; typical pin-tumbler blank
 

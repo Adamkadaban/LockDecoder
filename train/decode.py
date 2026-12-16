@@ -85,8 +85,11 @@ def aniso_for(px_per_bh):
 
 SKIP_PLATEAU = False
 TRIM = 1.0  # fraction of columns kept (smallest residuals) when scoring a fit; 1.0 = plain mean  # exclude the uncut stretch between shoulder and first cut from the code fit
-# Prior penalty (bh error units) reflecting how common each family is among house keys.
-PRIOR = {"KW1": 0.0, "SC1": 0.0, "KW10": 0.001, "SC4": 0.001, "WR5": 0.002, "Y1": 0.003, "M1": 0.003}
+# Prior penalty (bh error units) reflecting how common each family is among house keys. Weiser's
+# finer depth grid and wider cutter fit worn or blurred Kwikset keys better than Kwikset's own spec,
+# and Kwikset keys are far more common: at 0.012 the development photos gained 4 Kwikset readings and
+# lost none, for 6 of 118 Weiser development renders (RESEARCH.md section 30).
+PRIOR = {"KW1": 0.0, "SC1": 0.0, "KW10": 0.001, "SC4": 0.001, "WR5": 0.012, "WR6": 0.012, "Y1": 0.003, "M1": 0.003}
 
 
 def blade_heights(top, bot):
