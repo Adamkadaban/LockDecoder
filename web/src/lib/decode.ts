@@ -145,6 +145,21 @@ function backLine(top: Float64Array, bot: Float64Array): [number, number] | null
   return [a, b];
 }
 
+const SHOULDER_BOW = 1.05; // edge height just behind a shoulder, relative to the blade's peak height
+const SHOULDER_PLATEAU = 0.92; // edge height just after a shoulder (uncut blade), same reference
+
+/** A step at x has bow behind it or uncut blade after it (h: heights above the back line). */
+function shoulderLike(h: Float64Array, x: number, ref: number): boolean {
+  const left: number[] = [], right: number[] = [];
+  for (let u = 0; u < CW; u++) {
+    if (isNaN(h[u])) continue;
+    if (XS[u] > x - 0.25 && XS[u] < x - 0.03) left.push(h[u]);
+    if (XS[u] > x + 0.02 && XS[u] < x + 0.1) right.push(h[u]);
+  }
+  return (left.length >= 3 && percentile(left, 50) >= SHOULDER_BOW * ref)
+    || (right.length >= 3 && percentile(right, 50) >= SHOULDER_PLATEAU * ref);
+}
+
 /** Heights above the back line normalised to the uncut blade, plus the detected shoulder x. */
 export function bladeHeights(top: Float64Array, bot: Float64Array): { h: Float64Array; xsh: number; line: [number, number]; H0: number } | null {
   const line = backLine(top, bot);
@@ -156,10 +171,21 @@ export function bladeHeights(top: Float64Array, bot: Float64Array): { h: Float64
   for (let u = 0; u < CW; u++) if (XS[u] > 0.35 && XS[u] < 2.4 && !isNaN(h[u])) body.push(h[u]);
   if (body.length < 20) return null;
   const Hpk = percentile(body, 97);
+  // Shoulder: the rightmost near-vertical step down in the top edge with the taller bow behind it or
+  // uncut blade after it; a steep cut flank has neither (decode.py blade_frame). Without one, the
+  // crop origin (the locator's shoulder) is kept.
   let xsh = 0;
   const k = 4;
+  const ends: number[] = []; // last column of each run of steep drops
   for (let u = 0; u < CW - k; u++) {
-    if (XS[u] > -0.3 && XS[u] < 0.9 && top[u] - top[u + k] > 0.06) xsh = XS[Math.min(u + k, CW - 1)];
+    if (XS[u] > -0.3 && XS[u] < 0.9 && top[u] - top[u + k] > 0.06) {
+      if (ends.length && ends[ends.length - 1] === u - 1) ends[ends.length - 1] = u;
+      else ends.push(u);
+    }
+  }
+  for (let i = ends.length - 1; i >= 0; i--) {
+    const x = XS[Math.min(ends[i] + k, CW - 1)];
+    if (shoulderLike(h, x, Hpk)) { xsh = x; break; }
   }
   const seg: number[] = [];
   for (let u = 0; u < CW; u++) if (XS[u] > xsh + 0.02 && XS[u] < xsh + 0.08 && !isNaN(h[u])) seg.push(h[u]);

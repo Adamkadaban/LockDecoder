@@ -94,6 +94,20 @@ def blade_heights(top, bot):
     return (None, None) if r is None else (r[0], r[1])
 
 
+SHOULDER_BOW = 1.05      # edge height just behind a shoulder, relative to the blade's peak height
+SHOULDER_PLATEAU = 0.92  # edge height just after a shoulder (uncut blade), same reference
+
+
+def _shoulder_like(h, x, ref):
+    """A step at x has bow behind it or uncut blade after it (h: heights above the back line)."""
+    left = h[(XS > x - 0.25) & (XS < x - 0.03)]
+    left = left[~np.isnan(left)]
+    right = h[(XS > x + 0.02) & (XS < x + 0.10)]
+    right = right[~np.isnan(right)]
+    return bool((len(left) >= 3 and np.median(left) >= SHOULDER_BOW * ref)
+                or (len(right) >= 3 and np.median(right) >= SHOULDER_PLATEAU * ref))
+
+
 def blade_frame(top, bot):
     """Heights above a robust straight back line normalised so the uncut blade just past the
     shoulder is 1, plus the shoulder x, back line (a, b) and raw uncut height H0 (bh)."""
@@ -120,14 +134,20 @@ def blade_frame(top, bot):
     if len(body) < 20:
         return None
     Hpk = np.percentile(body, 97)
-    # Shoulder: the rightmost near-vertical step down in the top edge (steeper than any cutter flank).
+    # Shoulder: the rightmost near-vertical step down in the top edge (steeper than any cutter flank)
+    # with the taller bow behind it or uncut blade after it. A steep cut flank has neither, and taking
+    # it read every cut one position late (RESEARCH.md section 27). Without such a step the crop
+    # origin, where the locator put the shoulder, is kept.
     xsh = 0.0
     k = 4
     drop = top[:-k] - top[k:]
     cand = np.nonzero((drop > 0.06) & (XS[:-k] > -0.3) & (XS[:-k] < 0.9))[0]
     if len(cand):
-        u = cand[-1]
-        xsh = XS[min(u + k, len(XS) - 1)]
+        for g in np.split(cand, np.nonzero(np.diff(cand) > 1)[0] + 1)[::-1]:
+            x = XS[min(g[-1] + k, len(XS) - 1)]
+            if _shoulder_like(h, x, Hpk):
+                xsh = x
+                break
     seg = h[(XS > xsh + 0.02) & (XS < xsh + 0.08)]
     seg = seg[~np.isnan(seg)]
     H0 = np.percentile(seg, 80) if len(seg) >= 3 else np.nan
