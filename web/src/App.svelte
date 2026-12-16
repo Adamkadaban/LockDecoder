@@ -778,6 +778,7 @@
         {#if phase === 'result'}<p class="back"><button class="link" onclick={focusOutcome}>Back to the reading</button></p>{/if}
       </div>
     </details>
+    <p class="source"><a href="https://github.com/Adamkadaban/LockDecoder" target="_blank" rel="noopener">Source code on GitHub<span class="visually-hidden">{' '}(opens in a new tab)</span></a></p>
   </div>
 </footer>
 {/if}
@@ -938,6 +939,10 @@
 
   footer .inner { padding-top: 1.1rem; padding-bottom: 1.4rem; position: relative; color: var(--muted); font-size: 0.82rem; }
   footer p { margin: 0; }
+  /* On the notice's line at the right on wide screens; last, under the disclosures, on narrow ones. */
+  footer .source { position: absolute; top: 1.1rem; right: clamp(1rem, 4vw, 2.5rem); }
+  .source a { color: var(--ink-2); }
+  .source a:hover { color: var(--ink); }
   .supported { margin-top: 0.45rem; }
   .supported summary { color: var(--ink-2); }
   .supported-list { margin-top: 0.4rem; line-height: 1.55; max-width: 92ch; }
@@ -966,5 +971,6 @@
     .submitted { justify-self: stretch; }
     .thumb { width: 100%; max-height: 28vh; object-fit: cover; }
     .problem .actions { display: grid; }
+    footer .source { position: static; margin-top: 0.45rem; }
   }
 </style>
