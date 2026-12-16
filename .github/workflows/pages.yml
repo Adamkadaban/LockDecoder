@@ -18,7 +18,7 @@ concurrency:
 env:
   # The ONNX models are not in git; this release holds the pair the app ships, the stamp reader and
   # their checksums.
-  MODELS_RELEASE: v1.3.0
+  MODELS_RELEASE: v1.2.0
 
 jobs:
   build:

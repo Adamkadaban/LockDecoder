@@ -2,20 +2,7 @@
 
 Raw per-type reports from `train/family_report.py`. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
 
-## Shipped models (locator kh1, reader kh1)
-
-The kh1 reader used 45 Keyharvest training records. The locator training pool also included all 24 accepted validation records. Its validation score is not held out. One test record shares a disputed key ID with a validation record in that pool. The reports count target annotations, not distinct images, and call catalog exclusions "renders" even for photos (RESEARCH.md section 28).
-
-| File | Set |
-|---|---|
-| `lkh1_khval.txt` | Keyharvest validation, 42 targets on 41 photos, 40 targets after MACS exclusion (30.0% auto / 50.0% given) |
-| `lkh1_khtest.txt` | Keyharvest test, 36 targets on 33 photos, 35 targets after MACS exclusion (17.1% auto / 34.3% given) |
-| `lkh1_realdev.txt` | web development photos, 22 supported (40.9% auto / 59.1% given; `l7s3b_realdev.txt`: 50.0% / 63.6%) |
-| `lkh1_realtest.txt` | web test photos, 34 (41.2% auto / 58.8% given; `l7s3b_realtest.txt` with the neck rule: 41.2% / 61.8%) |
-
-KeyNet validation with locator kh1 and reader kh1 (`eval.py keynet`): 99.5% automatic and with the type given (99.2% with v7 + s3b).
-
-## Previous shipped models (locator v7, reader s3b)
+## Shipped models (locator v7, reader s3b, release v1.2.0)
 
 Locator v7 and reader s3b, fine-tuned with `v6_wild` (tweezers, touching keys, new surfaces and finishes, extra lighting and textures) and degraded training images (RESEARCH.md section 24).
 
@@ -30,6 +17,21 @@ Locator v7 and reader s3b, fine-tuned with `v6_wild` (tweezers, touching keys, n
 | `l7s3b_devam300.txt` | 200 American Lock renders (97.5%) |
 | `l7s3b_dev18.txt` | 720 development renders across 18 types (92.1% auto / 94.0% given) |
 | `l7s3b_big_clear_s100.txt`, `l7s3b_big_hand_s100.txt`, `l7s3b_big_tilt.txt` | held-out render benchmarks; without `AM`: clear 98.5% / 99.5%, handheld 97.0% / 98.9%, tilted 84.7% / 92.0% |
+
+## Withdrawn release v1.3.0 (locator kh1, reader kh1)
+
+Shipped on December 15 and withdrawn the same day: no gain on Keyharvest records from unseen sources, and trained on photos that are not openly licensed (RESEARCH.md sections 28 and 29).
+
+The kh1 reader used 45 Keyharvest training records. The locator training pool also included all 24 accepted validation records. Its validation score is not held out. One test record shares a disputed key ID with a validation record in that pool. The reports count target annotations, not distinct images, and call catalog exclusions "renders" even for photos (RESEARCH.md section 28).
+
+| File | Set |
+|---|---|
+| `lkh1_khval.txt` | Keyharvest validation, 42 targets on 41 photos, 40 targets after MACS exclusion (30.0% auto / 50.0% given) |
+| `lkh1_khtest.txt` | Keyharvest test, 36 targets on 33 photos, 35 targets after MACS exclusion (17.1% auto / 34.3% given) |
+| `lkh1_realdev.txt` | web development photos, 22 supported (40.9% auto / 59.1% given; `l7s3b_realdev.txt`: 50.0% / 63.6%) |
+| `lkh1_realtest.txt` | web test photos, 34 (41.2% auto / 58.8% given; `l7s3b_realtest.txt` with the neck rule: 41.2% / 61.8%) |
+
+KeyNet validation with locator kh1 and reader kh1 (`eval.py keynet`): 99.5% automatic and with the type given (99.2% with v7 + s3b).
 
 ## Previous shipped models (locator v6c, reader s1, blade-top grid, American Lock .300 in)
 

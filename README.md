@@ -26,23 +26,23 @@ Automotive double-sided and laser/track keys are not supported.
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right). KeyNet, the first web test set and Keyharvest use `locator kh1` + `reader kh1`. The render and second web collection scores are from `locator v7` + `reader s3b`. Full per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `locator v7` + `reader s3b` models (release v1.2.0). Full per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Automatic | Type given |
 |---|---:|---:|---:|
-| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 99.5% | 99.5% |
+| KeyNet (real Schlage SC1, 512 px, both faces) | 368 | 99.2% | 99.2% |
 | Held-out clear renders (17 types, unseen lighting) | 1,686 | 98.5% | 99.5% |
 | Held-out handheld renders (17 types, up to 15° tilt) | 1,689 | 97.0% | 98.9% |
 | Held-out tilted renders (17 types, 0–30° tilt) | 1,700 | 84.7% | 92.0% |
 | Held-out hard renders (tweezers, touching keys, printed finishes) | 400 | 81.8% | 88.0% |
 | American Lock renders (5- and 6-pin, long necks) | 200 | 97.5% | 97.5% |
-| Public web photos, test split (`data/real_web`) | 34 | 41.2% | 58.8% |
-| Keyharvest test records from sources the models never saw (`data/keyharvest`) | 20 | 5.0% | 15.0% |
+| Public web photos, test split (`data/real_web`) | 34 | 41.2% | 61.8% |
+| Keyharvest test records from sources no model was trained on (`data/keyharvest`) | 20 | 10.0% | 15.0% |
 | Public web photos, second collection (`data/real_web2`, mostly American Lock 1100) | 24 | 12.5% | 20.8% |
 
 The 17-type benchmarks leave out American Lock, whose held-out renders were made before its blade height was corrected. The web test photos influenced decoder, catalog and model choices ([RESEARCH.md sections 23, 24 and 26](RESEARCH.md)).
 
-Keyharvest scores count only test records whose video, post or listing never appeared in the kh1 training pools; the earlier 36-record figure (16.7% and 33.3%) included photos from the same sources and is not an independent estimate. On those 20 records the previous `v7` + `s3b` pair scores 10.0% and 15.0% ([RESEARCH.md sections 28 and 29](RESEARCH.md)).
+Release v1.3.0 (`locator kh1` + `reader kh1`, fine-tuned on Keyharvest photos) was withdrawn: on Keyharvest test records from sources it never saw it read 1 of 20 automatically and 3 of 20 with the type given, against 2 and 3 for v1.2.0, and it was slightly worse on the web photos ([RESEARCH.md sections 28 and 29](RESEARCH.md)).
 
 Real-photo coverage outside Schlage SC1 is still limited; 13 catalog types are currently evaluated on synthetic renders only.
 
