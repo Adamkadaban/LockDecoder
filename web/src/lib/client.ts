@@ -1,6 +1,6 @@
 // Main-thread client for the inference worker.
 import { FAMILIES, FULL_FAMILIES, type Decode } from './decode';
-import type { PipelineResult } from './infer.worker';
+import type { Focus, PipelineResult } from './infer.worker';
 import type { DecodeReply } from './decode.worker';
 
 type Listener = (msg: any) => void;
@@ -54,7 +54,9 @@ export class Decoder {
 
   on(l: Listener) { this.listeners.push(l); }
 
-  async run(file: Blob, family?: string): Promise<PipelineResult> {
+  /** Locate, read and decode a photo. With focus (a tapped point in image px), the key nearest the
+   * point is read (infer.worker locate). */
+  async run(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const id = this.nextId++;
     // Matching starts as soon as the worker has traced the edges, while it reads the stamped code; the
@@ -73,7 +75,7 @@ export class Decoder {
     try {
       res = await new Promise((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
-        this.worker.postMessage({ type: 'run', id, bitmap, family }, [bitmap]);
+        this.worker.postMessage({ type: 'run', id, bitmap, family, focus }, [bitmap]);
       });
     } catch (e) {
       giveStamp([]);

@@ -237,6 +237,8 @@
     readingSide = false;
     sideNote = '';
     undoType = null;
+    picking = false;
+    pickNote = '';
     file = f;
     fileUrl = URL.createObjectURL(f);
     phase = 'working';
@@ -430,6 +432,55 @@
     const el = document.getElementById('family');
     el?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
     el?.focus({ preventScroll: true });
+  }
+
+  // A photo with several keys: a tap in the whole-photo view reads the key nearest the tap. The
+  // locator looks around the point with a preference for landmarks near it, scaled by the size of
+  // the key read first (keys in one photo are about the same size).
+  let picking = $state(false);
+  let pickNote = $state('');
+  async function pickKey(x: number, y: number) {
+    if (!result || picking) return;
+    const shot = shots[active];
+    if (!shot) return;
+    const [, sb, bt] = result.landmarks;
+    const blade = Math.hypot(bt[0] - sb[0], bt[1] - sb[1]);
+    const sigma = Math.max(0.55 * blade, 0.06 * Math.min(result.width, result.height));
+    const request = ++photoRequest;
+    picking = true;
+    pickNote = '';
+    announce = 'Reading the key you picked';
+    try {
+      const r = await decoder.run(shot.file, undefined, { x, y, sigma });
+      if (request !== photoRequest) return;
+      if (!r.decodes.length) {
+        pickNote = `No key could be read there. ${isTouch ? 'Tap' : 'Click'} the middle of a blade.`;
+        announce = pickNote;
+        return;
+      }
+      // The tapped key replaces this reading; a photo of the other side belonged to the previous key.
+      for (const s of shots) if (s !== shot) URL.revokeObjectURL(s.url);
+      shots = [{ file: shot.file, url: shot.url, result: r }];
+      active = 0;
+      file = shot.file;
+      fileUrl = shot.url;
+      result = r;
+      decodes = r.decodes;
+      familyChoice = 'auto';
+      undoType = null;
+      sideNote = '';
+      choose(decodes[0]);
+      pool = decodes;
+      announce = `${familyById(decodes[0].family)?.name}, code ${decodes[0].codes.join(' ')}, ${verdictText().toLowerCase()}`;
+      pickNote = 'Showing the key you picked.';
+      focusOutcome();
+    } catch (e: any) {
+      if (request !== photoRequest) return;
+      pickNote = `That key could not be read. ${e.message ?? e}`;
+      announce = pickNote;
+    } finally {
+      if (request === photoRequest) picking = false;
+    }
   }
 
   function takePhoto() { cameraInput.click(); }
@@ -682,7 +733,8 @@
         </div>
         {#if evidence === 'photo'}
           {#key file}
-            <PhotoView {file} M={result.M} decode={chosen} {codes} width={result.width} height={result.height} {selected} weak={weakCuts} />
+            <PhotoView {file} M={result.M} decode={chosen} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
+              onpick={pickKey} {picking} {pickNote} />
           {/key}
         {:else}
           {#key result}<GaugeStrip crop={result.crop} top={result.top} decode={chosen} {codes} {selected} weak={weakCuts}

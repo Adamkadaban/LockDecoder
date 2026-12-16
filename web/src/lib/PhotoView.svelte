@@ -8,8 +8,13 @@
   interface Props {
     file: Blob; M: Affine; decode: Decode | null; codes: number[]; width: number; height: number;
     selected?: number | null; weak?: number[];
+    /** In the whole-photo view, a tap reads the key nearest the point (image px) instead. */
+    onpick?: (x: number, y: number) => void;
+    picking?: boolean;
+    pickNote?: string;
   }
-  let { file, M, decode, codes, width, height, selected = null, weak = [] }: Props = $props();
+  let { file, M, decode, codes, width, height, selected = null, weak = [], onpick, picking = false, pickNote = '' }: Props = $props();
+  const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
   let canvas: HTMLCanvasElement;
   let wrap: HTMLElement;
@@ -35,6 +40,12 @@
       .catch(() => attempt(Math.min(f, 1600 / long)))
       .then((b) => (bitmap = b))
       .catch(() => (failed = true));
+  }
+
+  function pick(e: MouseEvent) {
+    if (!full || !onpick || picking) return;
+    const r = canvas.getBoundingClientRect();
+    onpick(((e.clientX - r.left) / r.width) * width, ((e.clientY - r.top) / r.height) * height);
   }
 
   onMount(() => {
@@ -64,6 +75,22 @@
       canvas.height = Math.round(height * s * dpr);
       ctx.setTransform(dpr * s, 0, 0, dpr * s, 0, 0);
       ctx.drawImage(bitmap, 0, 0, bitmap.width / sxB, bitmap.height / syB);
+      // Outline the blade that was read, so a photo of several keys shows which one this is.
+      const xR = (decode?.xtip ?? 3.0) + 0.15;
+      const corners = [[-0.2, -0.25], [xR, -0.25], [xR, 1.3], [-0.2, 1.3]].map(([bx, by]) => {
+        const u = (bx - X0) * PX - 0.5, v = (Y1 - by) * PX - 0.5;
+        return [M[0] * u + M[1] * v + M[2], M[3] * u + M[4] * v + M[5]];
+      });
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      corners.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(20, 18, 14, 0.6)';
+      ctx.lineWidth = 5 / s;
+      ctx.stroke();
+      ctx.strokeStyle = '#f3c25a';
+      ctx.lineWidth = 2.5 / s;
+      ctx.stroke();
       return;
     }
     const { xL, xR, yB, yT } = view;
@@ -149,17 +176,21 @@
 
 <figure class="photo" bind:this={wrap}>
   {#if failed}<p class="failed">This browser could not show the photo. The cut gauge has the same evidence.</p>{/if}
-  <canvas bind:this={canvas} aria-label={full ? 'Your whole photo' : 'Your photo, rotated so the key runs head to tip, with the decoded cut edge drawn over it'}></canvas>
+  <canvas bind:this={canvas} class:pickable={full && onpick && !picking} onclick={pick}
+    aria-label={full ? 'Your whole photo, with the key that was read outlined' : 'Your photo, rotated so the key runs head to tip, with the decoded cut edge drawn over it'}></canvas>
   <figcaption>
-    <button class="toggle" onclick={() => (full = !full)} aria-pressed={full}>{full ? 'Back to the key' : 'Show the whole photo'}</button>
+    {#if full && onpick}<p class="hint" aria-live="polite">{picking ? 'Reading the key you picked' : pickNote || `Outlined: the key that was read. Another key in the photo? ${touch ? 'Tap' : 'Click'} its blade.`}</p>{/if}
+    <button class="toggle" onclick={() => (full = !full)} aria-pressed={full}>{full ? 'Back to the close-up' : 'Show the whole photo'}</button>
   </figcaption>
 </figure>
 
 <style>
   .photo { margin: 0; min-width: 0; }
   canvas { display: block; max-width: 100%; border-radius: 4px; background: var(--paper-2); }
-  figcaption { margin-top: 0.3rem; }
+  figcaption { margin-top: 0.3rem; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 1.5rem; }
   .toggle { background: none; border: 0; padding: 0.35rem 0; color: var(--muted); font-size: 0.85rem; text-decoration: underline; text-underline-offset: 3px; }
   .toggle:hover { color: var(--ink); }
+  .pickable { cursor: crosshair; }
+  .hint { flex: 1 1 30ch; margin: 0.35rem 0 0; font-size: 0.85rem; color: var(--ink-2); }
   .failed { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--ink-2); }
 </style>

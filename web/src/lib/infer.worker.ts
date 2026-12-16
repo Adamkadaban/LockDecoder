@@ -83,7 +83,10 @@ async function fetchWithProgress(url: string, onp: (p: number) => void): Promise
 
 function sigmoid(x: number) { return 1 / (1 + Math.exp(-x)); }
 
-async function locateOnce(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[] }> {
+/** A point the user tapped (image px) and the spread of a Gaussian preference around it (image px). */
+export interface Focus { x: number; y: number; sigma: number }
+
+async function locateOnce(img: RGBAImage, focus?: Focus): Promise<{ pts: Pt[]; scores: number[] }> {
   const A = letterboxAffine(img.width, img.height);
   const x = letterbox(img, A);
   const out = await locator!.run({ input: new ort.Tensor('float32', toTensor(x), [1, 3, LOC_SIZE, LOC_SIZE]) });
@@ -91,11 +94,25 @@ async function locateOnce(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[]
   const S = LOC_SIZE / LOC_STRIDE;
   const K = hm.length / (S * S);
   const Ainv = invertAffine(A);
+  // With a focus point, each landmark takes the peak that is strongest after a log-Gaussian penalty
+  // on its distance from the point, so the tapped key wins over its neighbours.
+  let pen: Float32Array | null = null;
+  if (focus) {
+    pen = new Float32Array(S * S);
+    for (let i = 0; i < S * S; i++) {
+      const [px, py] = applyAffine(Ainv, (i % S) * LOC_STRIDE, Math.floor(i / S) * LOC_STRIDE);
+      pen[i] = ((px - focus.x) ** 2 + (py - focus.y) ** 2) / (2 * focus.sigma ** 2);
+    }
+  }
   const pts: Pt[] = [], scores: number[] = [];
   for (let k = 0; k < K; k++) {
     const off = k * S * S;
     let bi = 0;
-    for (let i = 1; i < S * S; i++) if (hm[off + i] > hm[off + bi]) bi = i;
+    if (pen) {
+      for (let i = 1; i < S * S; i++) if (hm[off + i] - pen[i] > hm[off + bi] - pen[bi]) bi = i;
+    } else {
+      for (let i = 1; i < S * S; i++) if (hm[off + i] > hm[off + bi]) bi = i;
+    }
     const y0 = Math.floor(bi / S), x0 = bi % S;
     let sw = 0, sx = 0, sy = 0;
     for (let y = Math.max(y0 - 2, 0); y < Math.min(y0 + 3, S); y++) {
@@ -120,8 +137,19 @@ function cropRGBA(img: RGBAImage, x0: number, y0: number, x1: number, y1: number
   return { data, width: cw, height: ch };
 }
 
-async function locate(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[] }> {
-  const first = await locateOnce(img);
+async function locate(img: RGBAImage, focus?: Focus): Promise<{ pts: Pt[]; scores: number[] }> {
+  if (!focus) return locateIn(img);
+  // A tapped point: look in a window around it, so the key fills more of the locator's input, and
+  // prefer peaks near the point (locateOnce).
+  const half = Math.max(Math.round(3 * focus.sigma), 64);
+  const x0 = Math.max(0, Math.round(focus.x - half)), y0 = Math.max(0, Math.round(focus.y - half));
+  const x1 = Math.min(img.width, Math.round(focus.x + half)), y1 = Math.min(img.height, Math.round(focus.y + half));
+  const r = await locateIn(cropRGBA(img, x0, y0, x1, y1), { x: focus.x - x0, y: focus.y - y0, sigma: focus.sigma });
+  return { pts: r.pts.map(([x, y]) => [x + x0, y + y0] as Pt), scores: r.scores };
+}
+
+async function locateIn(img: RGBAImage, focus?: Focus): Promise<{ pts: Pt[]; scores: number[] }> {
+  const first = await locateOnce(img, focus);
   const { pts, scores } = first;
   const w = img.width, h = img.height;
   const s = LOC_SIZE / Math.max(w, h);
@@ -136,7 +164,7 @@ async function locate(img: RGBAImage): Promise<{ pts: Pt[]; scores: number[] }> 
     const x0 = Math.max(0, Math.floor(cx - half)), y0 = Math.max(0, Math.floor(cy - half));
     const x1 = Math.min(w, Math.floor(cx + half)), y1 = Math.min(h, Math.floor(cy + half));
     if (x1 - x0 >= 64 && y1 - y0 >= 64 && (x1 - x0 < 0.85 * w || y1 - y0 < 0.85 * h)) {
-      const second = await locateOnce(cropRGBA(img, x0, y0, x1, y1));
+      const second = await locateOnce(cropRGBA(img, x0, y0, x1, y1), focus && { ...focus, x: focus.x - x0, y: focus.y - y0 });
       if (Math.min(second.scores[0], second.scores[1], second.scores[2]) > min3) {
         return { pts: second.pts.map(([x, y]) => [x + x0, y + y0] as Pt), scores: second.scores };
       }
@@ -225,7 +253,7 @@ function refine(M: Affine, prob: Float32Array): Affine | null {
   return cropAffine(toImg(sb), toImg(sh), toImg(bt));
 }
 
-async function run(bmp: ImageBitmap, id: number): Promise<PipelineResult> {
+async function run(bmp: ImageBitmap, id: number, focus?: Focus): Promise<PipelineResult> {
   const t: Record<string, number> = {};
   let t0 = performance.now();
   const stage = (name: string) => postMessage({ type: 'stage', name });
@@ -233,7 +261,7 @@ async function run(bmp: ImageBitmap, id: number): Promise<PipelineResult> {
   const img = bitmapToImage(bmp);
   t.load = performance.now() - t0;
   t0 = performance.now();
-  const { pts, scores } = await locate(img);
+  const { pts, scores } = await locate(img, focus);
   t.locate = performance.now() - t0;
   t0 = performance.now();
   if (Math.min(scores[0], scores[1], scores[2]) < MIN_LANDMARK_SCORE) {
@@ -291,7 +319,7 @@ self.onmessage = async (e: MessageEvent) => {
       postMessage({ type: 'ready', backend, initTimings });
     } else if (msg.type === 'run') {
       await ready;
-      const res = await run(msg.bitmap, msg.id);
+      const res = await run(msg.bitmap, msg.id, msg.focus);
       postMessage({ type: 'result', id: msg.id, result: res });
     }
   } catch (err: any) {
