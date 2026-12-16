@@ -73,8 +73,12 @@
   const loadPct = $derived(Math.round(((loadProgress.locator + loadProgress.reader) / 2) * 100));
   const fam = $derived(chosen ? familyById(chosen.family) : undefined);
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
-  // Tiers come from confidence() in lib/decode.ts, calibrated on 245 clear head-on renders (high:
-  // 89% of photos, 99% exact), the BSides photo, and 368 KeyNet photos (high: 43%, 97% exact).
+  // Exact readings on the 234 labelled photos of keys found online (RESEARCH.md section 30): all of
+  // them, with the key type given, and by tier (development photos cross-validated, test photos with
+  // the shipped calibration).
+  const RATES = { photos: 234, auto: 30, given: 38, high: 67, medium: 45, low: 8 };
+  // Tiers come from confidence() in lib/decode.ts, a logistic model fitted on real photos by
+  // train/calibrate.py; on KeyNet 366 of 368 photos are high.
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
   );
@@ -82,19 +86,27 @@
   // user picked a brand, or only the type the user picked (then the type gap does not count).
   let pool = $state<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
+  // Evidence beyond the fit: the code stamped on the head agrees with the traced edge (KeyNet: 145 of
+  // 146 such reads right), or two different photos (duplicates are rejected) give the same type and
+  // code (on KeyNet, both sides agreed on 173 of 184 keys and all 173 were exact).
+  // Agreement only counts for a verified spec and when neither photo was a rough read: a spec error
+  // or the same poor fit can repeat in both photos.
+  const shotTier = (s: Shot) => confidence(s.result.decodes, s.result.pxPerBh);
+  const agreementConfirms = $derived(agree && fam?.status === 'verified' && shots.every((s) => shotTier(s) !== 'low'));
+  const confirmedBy = $derived.by((): 'stamp' | 'photos' | null => {
+    if (!chosen || !result) return null;
+    if (chosen.stamped) return 'stamp';
+    if (agreementConfirms && chosen === shots[active]?.result.decodes[0]) return 'photos';
+    return null;
+  });
   const tier = $derived.by(() => {
     if (!chosen || !result) return 'low';
-    // The code stamped on the head agrees with the traced edge (KeyNet: 145 of 146 such reads right).
-    if (chosen.stamped) return 'high';
-    // Two different photos (duplicates are rejected) give the same type and code: on KeyNet, both
-    // sides agreed on 173 of 184 keys and all 173 were exact.
-    if (agree && chosen === shots[active]?.result.decodes[0]) return 'high';
-    const t = confidence(ranked, result.pxPerBh);
+    if (confirmedBy) return 'high';
+    let t = confidence(ranked, result.pxPerBh);
+    // Two photos that read differently: at least one is wrong, unless the other was a rough read.
+    if (t === 'high' && shots.length === 2 && !agree && shotTier(shots[1 - active]) !== 'low') t = 'medium';
     return t === 'medium' ? 'likely' : t;
   });
-  // Below high confidence, a photo of the other side is the next step: agreement between two photos
-  // is the strongest evidence the app can get, so that action leads.
-  const sideFirst = $derived(tier !== 'high' && shots.length < 2);
   const pxPerStep = $derived.by(() => {
     if (!result || !fam) return Infinity;
     const M = result.M;
@@ -118,6 +130,10 @@
   const usingAlt = $derived(altDiff.length > 0 && codes.join() === chosen?.altCodes?.join());
   // The two-readings view applies while the code is either reading, not after other edits.
   const twoReadings = $derived(altDiff.length > 0 && (!edited || usingAlt));
+  // An unsure reading, or one with two fitting bittings, leads with a photo of the other side:
+  // agreement between two photos is the strongest evidence the app can get. A rough estimate leads
+  // with a retake.
+  const sideFirst = $derived((tier === 'likely' || twoReadings) && shots.length < 2);
   const otherReading = $derived(chosen ? (usingAlt ? chosen.codes : (chosen.altCodes ?? [])) : []);
   function switchReading() {
     if (!chosen?.altCodes) return;
@@ -132,8 +148,45 @@
   let isNarrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 860px)').matches);
   if (typeof matchMedia !== 'undefined') matchMedia('(max-width: 860px)').addEventListener('change', (e) => (isNarrow = e.matches));
 
-  function tierLabel() {
-    return tier === 'high' ? 'high confidence' : tier === 'likely' ? 'medium confidence' : 'low confidence';
+  // The verdict in words, also announced to screen readers. Only the stamp or a second photo confirms
+  // a reading; the tiers alone are estimates (see RATES).
+  function verdictText() {
+    if (confirmedBy === 'stamp') return 'Matches the stamped code';
+    if (confirmedBy === 'photos') return 'Both photos give this code';
+    return tier === 'high' ? 'Probably right' : tier === 'likely' ? 'Unsure' : 'Rough estimate';
+  }
+
+  function originalText() {
+    if (confirmedBy === 'stamp') return 'matched the stamped code';
+    if (confirmedBy === 'photos') return 'both photos agreed';
+    return tier === 'high' ? 'probably right' : tier === 'likely' ? 'unsure' : 'a rough estimate';
+  }
+
+  // Why nothing confirms the reading, and the next step, naming the weakest cuts.
+  function reasonText() {
+    const side = shots.length < 2;
+    const weak = weakCuts.length ? `cut${weakCuts.length > 1 ? 's' : ''} ${cutList(weakCuts)}` : '';
+    if (agree && chosen === shots[active]?.result.decodes[0]) return `Both photos give this code, but ${fam?.status !== 'verified' ? "this key type's depths are provisional" : 'one of them is a rough read'}.`;
+    if (twoReadings) {
+      const which = altDiff.length === codes.length ? 'Every cut' : `Cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`;
+      return `${which} could be read either way.${side ? ' A photo of the other side can tell them apart.' : ''}`;
+    }
+    if (tier === 'high') {
+      return [weak && `Check ${weak} on the cut gauge.`, side && 'Not confirmed yet. A photo of the other side can confirm it.'].filter(Boolean).join(' ');
+    }
+    if (tier === 'likely') return `Check ${weak || 'each cut'} on the cut gauge${side ? ', or add a photo of the other side' : ''}.`;
+    return `Readings like this are rarely exact. ${weak ? `Check ${weak}, or retake` : 'Retake'} straight down with the cut edge sharp.`;
+  }
+  // The row of the accuracy list that describes the reading on screen.
+  const rateRow = $derived(phase === 'result' && !confirmedBy ? tier : null);
+
+  async function showReliability() {
+    const d = document.getElementById('reliability') as HTMLDetailsElement | null;
+    if (!d) return;
+    d.open = true;
+    await tick();
+    d.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    d.querySelector('summary')?.focus({ preventScroll: true });
   }
 
   function cutList(idx: number[]) {
@@ -208,7 +261,7 @@
         choose(decodes[0]);
         pool = decodes;
         phase = 'result';
-        announce = `${familyById(decodes[0].family)?.name}, code ${decodes[0].codes.join(' ')}, ${tierLabel()}`;
+        announce = `${familyById(decodes[0].family)?.name}, code ${decodes[0].codes.join(' ')}, ${verdictText().toLowerCase()}`;
       }
     } catch (e: any) {
       if (request !== photoRequest) return;
@@ -311,6 +364,11 @@
     choose(next);
     pool = rows;
     announce = `${familyById(next.family)?.name}, code ${next.codes.join(' ')}`;
+    // On a phone the select sits below the photo, out of sight of the reading it just changed.
+    if (isNarrow) {
+      await tick();
+      outcomeHeading?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    }
   }
   function undoTypeChange() {
     if (!undoType) return;
@@ -379,7 +437,7 @@
 </script>
 
 {#snippet sides()}
-  {#if shots.length < 2}
+  {#if shots.length < 2 && confirmedBy !== 'stamp' && (tier !== 'low' || twoReadings)}
     <div class="sides" class:first={sideFirst}>
       <button class="wide {sideFirst ? 'primary' : 'secondary'}" onclick={otherSide} disabled={readingSide}>
         {readingSide ? 'Reading the other side' : 'Add a photo of the other side'}
@@ -424,7 +482,7 @@
       {#if phase === 'fatal'}
         Unavailable
       {:else if !modelsReady}
-        Loading{loadPct > 0 && loadPct < 100 ? ` ${loadPct}%` : ''}
+        Preparing decoder{loadPct > 0 && loadPct < 100 ? ` ${loadPct}%` : ''}
       {/if}
     </p>
   </div>
@@ -436,6 +494,7 @@
       <div class="intro">
         <h1>Read a key's cuts from a photo.</h1>
         <p class="lede">Get the key type and the depth of every cut.</p>
+        <p class="scope">Door and padlock keys from Schlage, Kwikset and {BRANDS.length - 2} other brands. Not car keys.</p>
       </div>
       <div class="action">
         {#if isTouch}
@@ -444,6 +503,7 @@
         {:else}
           <button class="primary big" onclick={chooseFile}>{dragging ? 'Drop to decode' : 'Choose a photo'}</button>
         {/if}
+        <p class="fine">{isTouch ? 'Your photo never leaves this device.' : 'Or drop or paste a photo. It never leaves this device.'}</p>
       </div>
       <figure class="plate">
         <KeyDrawing active={dragging} />
@@ -475,7 +535,7 @@
     <section class="problem">
       <div>
         <h1 tabindex="-1" bind:this={outcomeHeading}>{phase === 'nokey' ? 'No readable key in this photo.' : 'The decoder could not finish.'}</h1>
-        <p class="lede small">{phase === 'nokey' ? 'Fill the frame with the key and shoot straight down.' : 'Try again, or reload the page.'}</p>
+        <p class="lede small">{phase === 'nokey' ? 'Lay the key flat with fingers off the blade and shoot straight down, filling the frame. Car keys and laser-cut keys are not supported.' : 'Try again, or reload the page.'}</p>
         {#if phase === 'error'}<details class="fine"><summary>More information</summary>{errorText}</details>{/if}
         <div class="actions">
           {#if isTouch}
@@ -500,17 +560,20 @@
   {:else if phase === 'result' && result && chosen && file}
     <section class="result">
       <div class="readout">
-        <p class="kind">{familyChoice === 'auto' ? 'Estimated type' : 'Selected type'}: {fam?.name}
+        <p class="kind"><span class="kind-label">{familyChoice === 'auto' ? 'Estimated type' : 'Selected type'}</span>
+          <span class="kind-name">{fam?.name}</span>
           <button class="link change" onclick={changeType} aria-label="Change the key type">Change</button></p>
-        <h1 class="verdict {tier}" tabindex="-1" bind:this={outcomeHeading} aria-describedby={shots.length === 2 ? 'comparison' : undefined}>
-          {#if twoReadings}Two readings fit, {tier === 'likely' ? 'medium' : 'low'} confidence{:else if edited}Original reading: {tier === 'high' ? 'high' : tier === 'likely' ? 'medium' : 'low'} confidence{:else if tier === 'high'}High confidence in this reading{:else if tier === 'likely'}Medium confidence, check the cuts{:else}Low confidence in this reading{/if}
+        <h1 class="verdict {confirmedBy ? 'confirmed' : tier}" tabindex="-1" bind:this={outcomeHeading}
+          aria-describedby={shots.length === 2 && !agree ? 'comparison' : undefined}>
+          {#if twoReadings}Two readings fit{:else if edited}Original reading: {originalText()}{:else}{verdictText()}{/if}
         </h1>
-        {#if chosen.stamped || shots.length === 2}
-          <div class="facts">
-            {#if chosen.stamped}<p class="note">Matches the code stamped on the key{edited ? ' (before your edits)' : ''}.</p>{/if}
-            {#if shots.length === 2}<p class="note" id="comparison">{comparisonNote}</p>{/if}
-          </div>
-        {/if}
+        <div class="facts">
+          {#if chosen.stamped}<p class="note">The code stamped on the key fits the traced cuts{edited ? ' (before your edits)' : ''}.</p>{/if}
+          {#if shots.length === 2 && !agree}<p class="note" id="comparison">{comparisonNote}</p>{/if}
+          {#if !confirmedBy}
+            <p class="note">{reasonText()} <button class="link" onclick={showReliability}>How sure is this?</button></p>
+          {/if}
+        </div>
 
         <div class="code {tier}" role="group" aria-label="Bitting code, cut 1 nearest the head">
           {#each codes as c, i}
@@ -551,21 +614,10 @@
           {/if}
         </div>
 
-        {#if tooSmall || tier === 'low' || weakCuts.length || tilted || twoReadings}
-          <div class="caution" class:soft={!tooSmall && tier !== 'low'} class:info={!tooSmall && !twoReadings && tier === 'high' && !weakCuts.length} role="note">
-            {#if tooSmall}
-              <p><strong>The key is too small in this photo.</strong> Move closer.</p>
-            {:else if twoReadings}
-              <p><strong>{altDiff.length === codes.length ? 'Every cut' : `Cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`} could be read either way.</strong></p>
-            {:else if tier === 'low'}
-              <p><strong>Estimate{weakCuts.length ? `: check cut${weakCuts.length > 1 ? 's' : ''} ${cutList(weakCuts)}` : ''}.</strong>
-                Retake straight down with the cut edge sharp.</p>
-            {:else if weakCuts.length}
-              <p><strong>Check cut{weakCuts.length > 1 ? 's' : ''} {cutList(weakCuts)}</strong> on the cut gauge.</p>
-            {/if}
-            {#if tilted}
-              <p>Tilted about {Math.round(tiltDeg)}°. Lay the key flat for a clearer read.</p>
-            {/if}
+        {#if tooSmall || tilted}
+          <div class="caution" class:soft={!tooSmall} role="note">
+            {#if tooSmall}<p><strong>The key is too small in this photo.</strong> Move closer.</p>{/if}
+            {#if tilted}<p>Tilted about {Math.round(tiltDeg)}°. Lay the key flat for a clearer read.</p>{/if}
           </div>
         {/if}
       </div>
@@ -646,10 +698,10 @@
   {/if}
 </main>
 
-{#if phase !== 'working' && phase !== 'result'}
+{#if phase !== 'working'}
 <footer>
   <div class="inner">
-    <p>Photos stay on your device. Decode only keys you own.</p>
+    <p>{phase === 'empty' ? 'Decode only keys you own.' : 'Photos stay on your device. Decode only keys you own.'}</p>
     <details class="supported">
       <summary>Supported key types ({FAMILIES.length} single-sided pin tumbler)</summary>
       <p class="supported-list">
@@ -657,6 +709,22 @@
         <strong>Provisional:</strong> {FAMILIES.filter((f) => f.status !== 'verified').map((f) => f.name).join(' · ')}.
         Automotive double-sided and laser/track keys are not supported.
       </p>
+    </details>
+    <details class="supported" id="reliability">
+      <summary>How often is a reading right?</summary>
+      <div class="supported-list">
+        <p>Share of readings that were exactly right, on keys with known codes:</p>
+        <dl class="rates">
+          <dt>Photos of keys found online ({RATES.photos} photos, many at an angle or in poor light)</dt><dd>{RATES.auto}%</dd>
+          <dt class="sub">with the key type picked by hand</dt><dd>{RATES.given}%</dd>
+          <dt class="sub" class:current={rateRow === 'high'}>readings marked Probably right{#if rateRow === 'high'}<span class="this"> (this reading)</span>{/if}</dt><dd class:current={rateRow === 'high'}>{RATES.high}%</dd>
+          <dt class="sub" class:current={rateRow === 'likely'}>readings marked Unsure{#if rateRow === 'likely'}<span class="this"> (this reading)</span>{/if}</dt><dd class:current={rateRow === 'likely'}>{RATES.medium}%</dd>
+          <dt class="sub" class:current={rateRow === 'low'}>readings marked Rough estimate{#if rateRow === 'low'}<span class="this"> (this reading)</span>{/if}</dt><dd class:current={rateRow === 'low'}>{RATES.low}%</dd>
+          <dt>Clear photos taken straight down (368 photos of Schlage keys, KeyNet dataset)</dt><dd>99%</dd>
+        </dl>
+        <p>A matching stamped code, or a photo of the other side that agrees, is the strongest check.</p>
+        {#if phase === 'result'}<p class="back"><button class="link" onclick={focusOutcome}>Back to the reading</button></p>{/if}
+      </div>
     </details>
   </div>
 </footer>
@@ -687,12 +755,14 @@
   .intro { grid-area: intro; }
   .intake h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.02; letter-spacing: -0.035em; font-weight: 620; max-width: 13ch; margin-bottom: 1rem; }
   .intake .lede { margin-bottom: 0; }
+  .scope { margin: 0.7rem 0 0; font-size: 0.92rem; color: var(--muted); max-width: 52ch; }
   .action { grid-area: action; display: grid; gap: 0.6rem; padding-bottom: 0.15rem; }
+  .action .fine { margin: 0.1rem 0 0; text-align: center; max-width: none; }
   .plate { grid-area: plate; margin: clamp(1.8rem, 5vh, 3rem) 0 0; padding: clamp(1rem, 3vw, 2rem) 0 1rem;
     border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); transition: background 0.2s; }
   .dragging .plate { background: var(--paper-2); }
   .plate :global(.key) { max-width: 780px; margin: 0 auto; }
-  .plate figcaption { margin-top: 1.4rem; display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); font-size: 0.88rem; color: var(--ink-2); }
+  .plate figcaption { max-width: 780px; margin: 1.4rem auto 0; display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); font-size: 0.88rem; color: var(--ink-2); }
   .fig { font-family: var(--mono); font-weight: 600; color: var(--ink); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.78rem; padding-top: 0.12rem; }
   .tips { grid-area: tips; list-style: none; counter-reset: tip; padding: 0; margin: 1.6rem 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem 2.5rem; }
   .tips li { counter-increment: tip; color: var(--ink); font-size: 0.95rem; font-weight: 500; display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); align-items: baseline; }
@@ -721,11 +791,12 @@
   .working-photo { display: block; max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 4px; opacity: 0.85; }
 
   /* Problem */
-  .problem { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 2rem 3.5rem; align-items: center; padding-top: clamp(1rem, 4vh, 2.5rem); }
+  .problem { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 2rem 3.5rem; align-items: start; padding-top: clamp(1rem, 4vh, 2.5rem); }
   .problem h1 { max-width: 20ch; }
-  .submitted { margin: 0; }
-  .thumb { display: block; max-width: 100%; max-height: 60vh; border-radius: 4px; }
+  .submitted { margin: 0; justify-self: end; }
+  .thumb { display: block; max-width: 100%; max-height: 45vh; border-radius: 4px; }
   .actions { display: flex; gap: 0.7rem; flex-wrap: wrap; margin: 1.8rem 0 0; }
+  .controls .actions { margin-top: 1.4rem; }
   details summary { cursor: pointer; }
 
   /* Result: answer first, evidence beside it, inspection below. */
@@ -740,13 +811,20 @@
   .switch button { border: 0; background: none; padding: 0; min-height: 44px; font-size: 0.92rem; font-weight: 600; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; border-radius: 0; }
   .switch button:hover { color: var(--ink); }
   .switch button.on { color: var(--ink); border-bottom-color: var(--ink); }
-  .kind { margin: 0 0 0.25rem; font-size: 1rem; color: var(--ink); font-weight: 600; letter-spacing: -0.005em; }
-  .facts { margin: -0.3rem 0 1rem; display: grid; gap: 0.15rem; }
-  .kind { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.6rem; }
-  .kind .change { font-weight: 400; font-size: 0.85rem; color: var(--muted); }
+  .facts { margin: -0.45rem 0 1rem; display: grid; gap: 0.15rem; }
+  .facts:empty { display: none; }
+  .facts .note { text-wrap: pretty; }
+  /* A small label over the type name, so the verdict is the only bold line above the code. */
+  .kind { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0.6rem; align-items: baseline; margin: 0 0 0.35rem; color: var(--ink); }
+  .kind-label { grid-column: 1 / -1; font-family: var(--mono); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); }
+  .kind-name { font-weight: 500; }
+  .kind .change { font-size: 0.85rem; color: var(--muted); }
   .verdict { font-size: 1rem; letter-spacing: 0; margin: 0 0 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
   .verdict::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none; }
-  .verdict.high { color: var(--good); }
+  .verdict.confirmed { color: var(--good); }
+  /* Not confirmed: ink text, and a ring instead of the filled dot of a confirmed reading. */
+  .verdict.high { color: var(--ink); }
+  .verdict.high::before { background: none; box-shadow: inset 0 0 0 2px var(--good); }
   .verdict.likely { color: var(--brass-text); }
   .verdict.low { color: var(--warn); }
 
@@ -776,7 +854,6 @@
 
   .caution { margin: 1.4rem 0 0; padding-left: 0.85rem; border-left: 3px solid var(--warn); color: var(--ink-2); font-size: 0.92rem; }
   .caution.soft { border-left-color: var(--brass); }
-  .caution.info { border-left-color: var(--rule-strong); }
   .caution p { margin: 0; }
   .caution p + p { margin-top: 0.45rem; }
   .alt-reading { display: inline-flex; align-items: center; gap: 0.2rem; min-height: 48px; margin: 0.3rem 0 0 -0.35rem; padding: 0.2rem 0.4rem 0.2rem 0.5rem;
@@ -812,20 +889,30 @@
   .supported { margin-top: 0.45rem; }
   .supported summary { color: var(--ink-2); }
   .supported-list { margin-top: 0.4rem; line-height: 1.55; max-width: 92ch; }
+  div.supported-list p { margin: 0; }
+  .rates { display: grid; grid-template-columns: minmax(0, 56ch) max-content; column-gap: 2rem; row-gap: 0.15rem; margin: 0.45rem 0; }
+  .rates dt { color: var(--ink-2); }
+  .rates dt.sub { padding-left: 1.1rem; }
+  .rates dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; color: var(--ink); }
+  .rates .current { color: var(--ink); font-weight: 600; }
+  .rates .this { font-weight: 400; color: var(--ink-2); }
+  div.supported-list p.back { margin-top: 0.4rem; }
   .supported-list strong { color: var(--ink-2); font-weight: 600; }
 
   @media (max-width: 860px) {
-    .intake { grid-template-columns: 1fr; grid-template-areas: 'intro' 'action' 'plate' 'tips'; gap: 1.5rem; padding-top: 0.5rem; }
-    .plate { margin-top: 0.5rem; padding-left: 0; padding-right: 0; }
+    .intake { grid-template-columns: 1fr; grid-template-areas: 'intro' 'action' 'tips' 'plate'; gap: 1.5rem; padding-top: 0.5rem; }
+    .plate { margin-top: 0.5rem; padding-left: 0; padding-right: 0; border-bottom: 0; }
     .tips { grid-template-columns: 1fr; gap: 1rem; margin-top: 0.5rem; }
 
     .below-gauge { margin-top: 0.6rem; }
     .result { grid-template-columns: 1fr; grid-template-areas: 'readout' 'controls' 'evidence' 'type'; gap: 1.5rem; }
     .sides.first { margin-top: 0; }
+    .controls .actions { margin-top: 0; display: grid; grid-template-columns: 1fr 1fr; }
     .result > .type { margin-top: 0; }
     .evidence { position: static; }
     .problem { grid-template-columns: 1fr; }
-    .thumb { width: 100%; max-height: 40vh; object-fit: cover; }
+    .submitted { justify-self: stretch; }
+    .thumb { width: 100%; max-height: 28vh; object-fit: cover; }
     .problem .actions { display: grid; }
   }
 </style>
