@@ -36,6 +36,35 @@ def loss_fn(logits, target, valid=None):
     return bce + 0.5 * dice.mean()
 
 
+def edge_loss(logits, target, valid=None, band=4):
+    """Position error (px) of the near face's top and bottom edges, column by column. The decoder
+    reads only these two curves (keyprofile.edges), while BCE and Dice score pixels.
+
+    Within a band of 2 * band rows around each true edge, the edge row is the band start plus the
+    background rows (top edge) or blade rows (bottom edge) in the band: exact for a step, the ramp's
+    centre for a soft one, and linear in the probabilities. The band keeps faint background
+    probability elsewhere in the column from biasing the estimate; gross errors are left to BCE."""
+    p = torch.sigmoid(logits[:, :1])
+    g = target[:, :1]
+    H = g.shape[2]
+    rows = torch.arange(H, device=g.device, dtype=g.dtype).view(1, 1, H, 1)
+    lq = torch.log((1 - g).clamp_min(1e-6))
+    lead = torch.exp(torch.cumsum(lq, 2)).sum(2, keepdim=True)  # background rows above the blade
+    trail = torch.exp(torch.cumsum(lq.flip(2), 2)).sum(2, keepdim=True)  # and below it
+    t0 = lead.floor() - band
+    b0 = (H - trail).floor() - band
+    in_t = ((rows >= t0) & (rows < t0 + 2 * band)).to(p.dtype)
+    in_b = ((rows >= b0) & (rows < b0 + 2 * band)).to(p.dtype)
+    top_p, top_g = t0 + ((1 - p) * in_t).sum(2, keepdim=True), t0 + ((1 - g) * in_t).sum(2, keepdim=True)
+    bot_p, bot_g = b0 + (p * in_b).sum(2, keepdim=True), b0 + (g * in_b).sum(2, keepdim=True)
+    col = (g.amax(2, keepdim=True) > 0.5) & (lead >= band) & (trail >= band)
+    if valid is not None:
+        col = col & (valid[:, :1].amax(2, keepdim=True) > 0)
+    col = col.to(p.dtype)
+    e = F.smooth_l1_loss(top_p, top_g, reduction="none") + F.smooth_l1_loss(bot_p, bot_g, reduction="none")
+    return (e * col).sum() / col.sum().clamp_min(1.0)
+
+
 @torch.no_grad()
 def evaluate(model, files, device, n=200, ortho=False):
     model.eval()
@@ -97,6 +126,8 @@ def main():
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model (and teacher) for training steps")
     ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training crop")
+    ap.add_argument("--edge-w", type=float, default=0.0,
+                    help="weight of edge_loss, the near face's top and bottom edge position error in pixels")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -154,6 +185,8 @@ def main():
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = fwd(x)
             loss = loss_fn(logits.float(), m, v)
+            if args.edge_w > 0:
+                loss = loss + args.edge_w * edge_loss(logits.float(), m, v)
             if teacher is not None:
                 # The teacher's outline on every pixel, including those the real pseudo-labels leave
                 # unlabelled and the far face of real crops.
