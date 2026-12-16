@@ -7,6 +7,7 @@ import {
   letterboxAffine,
 } from './geometry';
 import { type RGBAImage, bitmapToImage, letterbox, toTensor, warpCrop } from './image';
+import { createSession, runSession } from './ortQueue';
 import { StampReader, type StampCandidate, headCrop } from './stamp';
 
 export interface PipelineResult {
@@ -30,21 +31,23 @@ async function init(base: string, forceWasm = false) {
   const hasGPU = !forceWasm && typeof navigator !== 'undefined' && 'gpu' in navigator && !!(await (navigator as any).gpu?.requestAdapter?.());
   const providers = hasGPU ? ['webgpu', 'wasm'] : ['wasm'];
   backend = hasGPU ? 'webgpu' : 'wasm';
-  const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all' };
+  // Severity 3 keeps ORT's errors but drops its warnings: on WebGPU every session warns, as a console
+  // error, that shape ops run on the CPU, which is by design.
+  const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all', logSeverityLevel: 3 };
   const progress = (name: string) => (p: number) => postMessage({ type: 'progress', name, p });
   const [locBuf, readBuf] = await Promise.all([
     fetchWithProgress(`${base}models/locator.onnx`, progress('locator')),
     fetchWithProgress(`${base}models/reader.onnx`, progress('reader')),
   ]);
   let t = performance.now();
-  locator = await ort.InferenceSession.create(locBuf, opts);
-  reader = await ort.InferenceSession.create(readBuf, opts);
+  locator = await createSession(locBuf, opts);
+  reader = await createSession(readBuf, opts);
   initTimings.sessions = performance.now() - t;
   // One run of each model on a blank input compiles the GPU shaders now, while the photo is being
   // taken, instead of during the first decode.
   t = performance.now();
-  await locator.run({ input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
-  await reader.run({ input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
+  await runSession(locator, { input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
+  await runSession(reader, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
   initTimings.warmup = performance.now() - t;
   // The stamped-code reader is optional: it loads after the decoder is ready. A photo read while it
   // is still loading waits for it at the stamp step (see run); if it fails to load, photos are
@@ -89,7 +92,7 @@ export interface Focus { x: number; y: number; sigma: number }
 async function locateOnce(img: RGBAImage, focus?: Focus): Promise<{ pts: Pt[]; scores: number[] }> {
   const A = letterboxAffine(img.width, img.height);
   const x = letterbox(img, A);
-  const out = await locator!.run({ input: new ort.Tensor('float32', toTensor(x), [1, 3, LOC_SIZE, LOC_SIZE]) });
+  const out = await runSession(locator!, { input: new ort.Tensor('float32', toTensor(x), [1, 3, LOC_SIZE, LOC_SIZE]) });
   const hm = out[locator!.outputNames[0]].data as Float32Array;
   const S = LOC_SIZE / LOC_STRIDE;
   const K = hm.length / (S * S);
@@ -200,7 +203,7 @@ function unshift(q: Float32Array, du: number, dv: number): Float32Array {
 
 async function readOnce(img: RGBAImage, M: Affine, target: number): Promise<{ crop: RGBAImage; prob: Float32Array; far: Float32Array | null }> {
   const crop = warpCrop(img, M, target);
-  const out = await reader!.run({ input: new ort.Tensor('float32', toTensor(crop), [1, 3, CH, CW]) });
+  const out = await runSession(reader!, { input: new ort.Tensor('float32', toTensor(crop), [1, 3, CH, CW]) });
   const logits = out[reader!.outputNames[0]].data as Float32Array;
   // Channel 0: near-face outline. A two-face reader adds channel 1: the far face, whose offset
   // measures the key's tilt about its long axis.
@@ -323,8 +326,14 @@ self.onmessage = async (e: MessageEvent) => {
       postMessage({ type: 'result', id: msg.id, result: res });
     }
   } catch (err: any) {
-    postMessage({ type: 'error', id: msg.id, message: String(err?.message ?? err) });
+    postMessage({ type: 'error', id: msg.id, message: String(err?.message ?? err), backend });
   }
 };
+
+// A fault inside ONNX Runtime's GPU callbacks escapes as an unhandled rejection and leaves the photo's
+// run waiting forever; report it so the client can read the photo again on the CPU (client.ts).
+self.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => {
+  postMessage({ type: 'fatal', message: String(e.reason?.message ?? e.reason), backend });
+});
 
 export { XS };

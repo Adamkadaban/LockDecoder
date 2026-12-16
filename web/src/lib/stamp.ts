@@ -5,6 +5,7 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import { type Affine, PX, X0, Y1 } from './geometry';
 import { type RGBAImage, shrink, warpInverse } from './image';
+import { createSession, runSession } from './ortQueue';
 
 // Head window in blade heights: x from the shoulder (0) toward the bow, y up from the blade back
 // (train/stamp_data.py HX, HY, RES).
@@ -185,8 +186,8 @@ export class StampReader {
   private rec: ort.InferenceSession | null = null;
 
   async load(detBuf: Uint8Array, recBuf: Uint8Array, opts: ort.InferenceSession.SessionOptions) {
-    this.det = await ort.InferenceSession.create(detBuf, opts);
-    this.rec = await ort.InferenceSession.create(recBuf, opts);
+    this.det = await createSession(detBuf, opts);
+    this.rec = await createSession(recBuf, opts);
     // A blank head (the size headCrop always returns) runs the detector in both orientations, and a
     // blank line the recogniser, so their GPU shaders are compiled before the first photo.
     const w = Math.round((HX[1] - HX[0]) * RES), h = Math.round((HY[1] - HY[0]) * RES);
@@ -207,7 +208,7 @@ export class StampReader {
       const r = Math.max(1, DET_MIN_SIDE / Math.min(img.width, img.height));
       const W = Math.max(32, Math.round((img.width * r) / 32) * 32), H = Math.max(32, Math.round((img.height * r) / 32) * 32);
       const inp = resample(toCanvas(img), W, H);
-      const out = await this.det!.run({ [this.det!.inputNames[0]]: new ort.Tensor('float32', tensorBGR(inp), [1, 3, H, W]) });
+      const out = await runSession(this.det!, { [this.det!.inputNames[0]]: new ort.Tensor('float32', tensorBGR(inp), [1, 3, H, W]) });
       const prob = out[this.det!.outputNames[0]].data as Float32Array;
       for (const b of boxes(prob, W, H)) {
         const box = b.map(([x, y]) => [Math.min(Math.max(x * img.width / W, 0), img.width), Math.min(Math.max(y * img.height / H, 0), img.height)] as Pt);
@@ -225,7 +226,7 @@ export class StampReader {
     const rw = Math.max(1, Math.ceil((h * line.width) / line.height));
     const width = Math.max(320, rw);
     const img = resample(toCanvas(line), rw, h);
-    const out = await this.rec!.run({ [this.rec!.inputNames[0]]: new ort.Tensor('float32', tensorBGR(img, width), [1, 3, h, width]) });
+    const out = await runSession(this.rec!, { [this.rec!.inputNames[0]]: new ort.Tensor('float32', tensorBGR(img, width), [1, 3, h, width]) });
     const t = out[this.rec!.outputNames[0]];
     const [, T, C] = t.dims as number[];
     const p = t.data as Float32Array;

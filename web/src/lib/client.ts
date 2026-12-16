@@ -18,8 +18,14 @@ export function stampDigits(res: PipelineResult): string[] {
   return res.stamp.map((s) => s.digits);
 }
 
+/** A failure inside the inference worker, and the backend its models were running on. */
+class WorkerError extends Error {
+  backend: string;
+  constructor(message: string, backend: string) { super(message); this.backend = backend; }
+}
+
 export class Decoder {
-  private worker: Worker;
+  private worker!: Worker;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private nextId = 1;
   private listeners: Listener[] = [];
@@ -29,34 +35,77 @@ export class Decoder {
   ready: Promise<string>;
   /** Model session creation and warm-up times (ms), for the ?debug readout. */
   initTimings: Record<string, number> = {};
+  private cpu: Promise<string> | null = null;
 
   constructor() {
-    this.worker = new Worker(new URL('./infer.worker.ts', import.meta.url), { type: 'module' });
-    this.ready = new Promise((resolve, reject) => {
-      this.worker.onmessage = (e) => {
+    // ?wasm in the URL runs the models on the CPU even where WebGPU is available (for comparing speed).
+    const forceWasm = new URLSearchParams(location.search).has('wasm');
+    this.ready = this.start(forceWasm).catch((e) => {
+      if (e instanceof WorkerError && e.backend === 'webgpu') return this.onCpu();
+      throw e;
+    });
+  }
+
+  /** Start an inference worker; resolves with its backend once the models are loaded. */
+  private start(forceWasm: boolean): Promise<string> {
+    const worker = new Worker(new URL('./infer.worker.ts', import.meta.url), { type: 'module' });
+    this.worker = worker;
+    let backend = '';
+    const ready = new Promise<string>((resolve, reject) => {
+      const fail = (message: string, on: string) => {
+        const error = new WorkerError(message, on);
+        reject(error);
+        for (const p of this.pending.values()) p.reject(error);
+        this.pending.clear();
+        if (on === 'webgpu') this.onCpu().catch(() => {});
+      };
+      worker.onmessage = (e) => {
+        if (worker !== this.worker) return;
         const m = e.data;
-        if (m.type === 'ready') { this.initTimings = m.initTimings ?? {}; resolve(m.backend); }
+        if (m.type === 'ready') { this.initTimings = m.initTimings ?? {}; backend = m.backend; resolve(m.backend); }
         else if (m.type === 'edges') this.onEdges.get(m.id)?.(m);
-        else if (m.type === 'error' && m.id === undefined) reject(new Error(m.message));
+        else if (m.type === 'fatal' || (m.type === 'error' && m.id === undefined)) fail(m.message, m.backend);
         else if (m.id !== undefined && this.pending.has(m.id)) {
           const p = this.pending.get(m.id)!;
           this.pending.delete(m.id);
-          if (m.type === 'error') p.reject(new Error(m.message));
+          if (m.type === 'error') p.reject(new WorkerError(m.message, m.backend));
           else p.resolve(m.type === 'decoded' ? m.decodes : m.result);
         }
         for (const l of this.listeners) l(m);
       };
+      worker.onerror = (e) => {
+        if (worker === this.worker) fail(e.message || 'The decoder stopped unexpectedly.', backend);
+      };
     });
-    // ?wasm in the URL runs the models on the CPU even where WebGPU is available (for comparing speed).
-    const forceWasm = new URLSearchParams(location.search).has('wasm');
-    this.worker.postMessage({ type: 'init', base: new URL(import.meta.env.BASE_URL, location.href).href, forceWasm });
+    worker.postMessage({ type: 'init', base: new URL(import.meta.env.BASE_URL, location.href).href, forceWasm });
+    return ready;
+  }
+
+  /** Move the models to the CPU for the rest of the visit: a GPU fault (a driver, or ONNX Runtime's
+   * WebGPU backend) fails a read or the start-up, and the CPU reads the same photo, only slower. */
+  private onCpu(): Promise<string> {
+    if (!this.cpu) {
+      this.worker.terminate();
+      this.cpu = this.start(true);
+    }
+    return this.cpu;
   }
 
   on(l: Listener) { this.listeners.push(l); }
 
   /** Locate, read and decode a photo. With focus (a tapped point in image px), the key nearest the
-   * point is read (infer.worker locate). */
+   * point is read (infer.worker locate). A read that fails on the GPU is repeated once on the CPU. */
   async run(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
+    try {
+      return await this.runOnce(file, family, focus);
+    } catch (e) {
+      if (!(e instanceof WorkerError) || e.backend !== 'webgpu') throw e;
+      await this.onCpu();
+      return this.runOnce(file, family, focus);
+    }
+  }
+
+  private async runOnce(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const id = this.nextId++;
     // Matching starts as soon as the worker has traced the edges, while it reads the stamped code; the
