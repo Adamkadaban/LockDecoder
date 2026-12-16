@@ -174,8 +174,8 @@
     aria-hidden="true"
   ></canvas>
   <ul class="legend">
-    <li><span class="sw decoded"></span>Decoded edge</li>
-    <li><span class="sw measured"></span>Edge traced in your photo</li>
+    <li><span class="sw decoded"></span>Decoded</li>
+    <li><span class="sw measured"></span>Traced</li>
   </ul>
 </div>
 
@@ -183,7 +183,7 @@
   .gauge canvas { display: block; width: 100%; border-radius: 4px; cursor: pointer; touch-action: manipulation; }
   .legend { list-style: none; padding: 0; margin: 0.5rem 0 0; display: flex; flex-wrap: wrap; gap: 0.3rem 1.25rem; font-size: 0.82rem; color: var(--muted); }
   .legend li { display: inline-flex; align-items: center; gap: 0.45rem; }
-  .sw { display: inline-block; width: 20px; height: 0; }
+  .sw { display: inline-block; width: 18px; height: 0; }
   .decoded { height: 2px; background: #e0a94a; box-shadow: 0 0 0 1.2px rgba(29, 28, 26, 0.85); }
   .measured { border-top: 1.5px dashed var(--ink); }
 </style>

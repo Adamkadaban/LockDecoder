@@ -175,22 +175,22 @@
 </script>
 
 <figure class="photo" bind:this={wrap}>
-  {#if failed}<p class="failed">This browser could not show the photo. The cut gauge has the same evidence.</p>{/if}
+  {#if failed}<p class="failed">Could not display photo. Use the cut gauge instead.</p>{/if}
   <canvas bind:this={canvas} class:pickable={full && onpick && !picking} onclick={pick}
-    aria-label={full ? 'Your whole photo, with the key that was read outlined' : 'Your photo, rotated so the key runs head to tip, with the decoded cut edge drawn over it'}></canvas>
+    aria-label={full ? 'Whole photo, with the read key outlined' : 'Photo rotated head to tip, with the decoded cut edge'}></canvas>
   <figcaption>
-    {#if full && onpick}<p class="hint" aria-live="polite">{picking ? 'Reading the key you picked' : pickNote || `Outlined: the key that was read. Another key in the photo? ${touch ? 'Tap' : 'Click'} its blade.`}</p>{/if}
-    <button class="toggle" onclick={() => (full = !full)} aria-pressed={full}>{full ? 'Back to the close-up' : 'Show the whole photo'}</button>
+    {#if full && onpick}<p class="hint" aria-live="polite">{picking ? 'Reading key…' : pickNote || `${touch ? 'Tap' : 'Click'} another key to read it.`}</p>{/if}
+    <button class="toggle" onclick={() => (full = !full)} aria-pressed={full}>{full ? 'Close-up' : 'Whole photo'}</button>
   </figcaption>
 </figure>
 
 <style>
   .photo { margin: 0; min-width: 0; }
   canvas { display: block; max-width: 100%; border-radius: 4px; background: var(--paper-2); }
-  figcaption { margin-top: 0.3rem; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 1.5rem; }
-  .toggle { background: none; border: 0; padding: 0.35rem 0; color: var(--muted); font-size: 0.85rem; text-decoration: underline; text-underline-offset: 3px; }
+  figcaption { margin-top: 0.4rem; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 1rem; }
+  .toggle { background: none; border: 0; padding: 0.25rem 0; color: var(--muted); font-size: 0.85rem; text-decoration: underline; text-underline-offset: 3px; }
   .toggle:hover { color: var(--ink); }
   .pickable { cursor: crosshair; }
-  .hint { flex: 1 1 30ch; margin: 0.35rem 0 0; font-size: 0.85rem; color: var(--ink-2); }
+  .hint { flex: 1 1 24ch; margin: 0.25rem 0 0; font-size: 0.85rem; color: var(--ink-2); }
   .failed { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--ink-2); }
 </style>
