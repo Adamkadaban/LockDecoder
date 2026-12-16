@@ -17,7 +17,6 @@ splits only, with file numbers that `common.list_samples` assigns to the same sp
     python pseudo_keyharvest.py MANIFEST IMAGE_DIR OUT_DIR [--only train,val] [--eval-dirs]
 """
 import argparse
-import hashlib
 import json
 import sys
 from collections import Counter
@@ -34,6 +33,7 @@ from pipeline import Pipeline  # noqa: E402
 import decode as D  # noqa: E402
 from common import CH, CW, PX, X0, Y1  # noqa: E402
 from keyprofile import edges  # noqa: E402
+from kh_split import split_groups  # noqa: E402
 
 FAM = {f.id: f for f in D.FAMILIES}
 XS = D.XS
@@ -45,36 +45,6 @@ FIRST_ID = 20000000  # locator file numbers, clear of renders (13m) and KeyNet (
 def is_val(idx):
     """common.list_samples' split rule."""
     return (idx * 2654435761 % 1000) < 30
-
-
-def split_groups(rows):
-    """Assign each row to train, val or test. Rows sharing a source, key ID, stated key or photo
-    hash stay together."""
-    parent = {}
-
-    def find(a):
-        while parent.setdefault(a, a) != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    def key(r):
-        return "k:" + r["family"] + ":" + "".join(map(str, r["bitting"]))
-
-    for r in rows:
-        union(key(r), "p:" + r["phash"])
-        union(key(r), "id:" + r["key_id"])
-        if r.get("source"):
-            union(key(r), "s:" + r["source"])
-    for r in rows:
-        h = int(hashlib.sha1(find(key(r)).encode()).hexdigest(), 16) % 10
-        r["split"] = "train" if h < 6 else "val" if h < 8 else "test"
-    return rows
 
 
 def fit_profile(f, top, truth, xtip):

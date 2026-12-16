@@ -64,13 +64,22 @@ def _one(path):
         given = D.decode(top, bot, fixed=fam, px_per_bh=ppb, far_offset=off)
     g = given[0]["codes"] if given else None
     a = res[0] if res else None
+    feat = None
+    if a:
+        # Evidence available to the confidence tier (decode.confidence), for calibration (eval_report.py).
+        mm = min(list(a.get("cut_margins") or [0.0]) + ([a["alt_margin"]] if "alt_margin" in a else []))
+        feat = dict(err=float(a["err"]), score=float(a["score"]), mm=float(mm),
+                    gap=float(res[1]["score"] - a["score"]) if len(res) > 1 else 1.0, ppb=float(ppb),
+                    sx=float(a["sx"]), beta=float(a.get("beta", 0.0)), gamma=float(a.get("gamma", 1.0)),
+                    penalty=float(a.get("penalty", 0.0)), neck=bool(a.get("neck")),
+                    scores=[float(s) for s in d["scores"]] if "scores" in d else None)
     return dict(name=Path(path).stem, family=fam, truth=truth,
                 auto_ok=bool(a and a["family"] == fam and a["codes"] == truth),
                 auto_fam=a["family"] if a else None, auto_codes=a["codes"] if a else None,
                 auto_phys=bool(a and physically_equivalent(fam, truth, a["family"], a["codes"])),
                 given_ok=g == truth,
                 cuts_ok=sum(int(x == y) for x, y in zip(g or [], truth)), pred=g,
-                tier=D.confidence(res, ppb) if res else "low")
+                tier=D.confidence(res, ppb) if res else "low", feat=feat)
 
 
 def valid_key(r):
