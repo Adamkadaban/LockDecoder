@@ -2,6 +2,8 @@
 
 This guide explains how the codebase fits together and how to add a key type, change the decoder, generate training renders, train models, or work on the browser app.
 
+Code and documentation contributions are accepted under the [MIT license](LICENSE). Photos contributed through [`docs/PHOTOS.md`](docs/PHOTOS.md) are not published and are handled as that page describes; third-party files keep the licenses listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
 ## Architecture at a glance
 
 LockDecoder splits perception (learned) from key geometry (exact specs):

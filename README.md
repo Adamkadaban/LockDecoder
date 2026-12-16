@@ -8,6 +8,8 @@ Photograph a house key and read its key type and bitting code. Everything runs l
 
 ![LockDecoder cut gauge](docs/preview-gauge.png)
 
+Key photo in the screenshots: [KeyNet](https://doi.org/10.5281/zenodo.7749369) (Ke, Chan and Yu), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), rotated and cropped.
+
 ## How it works
 
 1. **Locate** the blade landmarks (shoulder, back, tip) with a ConvNeXt-Tiny detector, zooming in for a second pass on small keys.
@@ -71,3 +73,7 @@ npm run dev
 - Single-sided pin tumbler keys in `engine/catalog.json` only.
 - Heavy tilt (over ~18°), harsh glare, and fingers covering the blade back hurt accuracy.
 - Decode only keys you own or are authorized to copy.
+
+## License
+
+LockDecoder's code, documentation and trained locator and reader models are released under the [MIT license](LICENSE). Files from others keep their own licenses, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): the key measurement charts in `data/specs_src` (Deviant Ollam, CC BY-NC-SA 2.0), the KeyNet photo in the screenshots (CC BY 4.0), and the OCR models, fonts and runtime the web app uses.
