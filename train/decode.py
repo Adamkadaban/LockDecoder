@@ -811,36 +811,42 @@ def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None
     return results
 
 
-HIRES_PPB = 80.0  # source px per blade height above which edges are sharp enough for relative margins
+def conf_vector(err, mm, gap, ppb):
+    """Features of the confidence model (train/calibrate.py): log fit error, log smallest margin
+    (any single cut moved, or the best different bitting), log gap to the best other key type, and
+    log resolution. Mirrored in web/src/lib/decode.ts."""
+    lg = lambda v: float(np.log(max(v, 1e-4)))
+    ppb = ppb if ppb and np.isfinite(ppb) else 45.0
+    return [lg(err), lg(mm), lg(min(gap, 1.0)), float(np.log(max(ppb, 10.0) / 80.0))]
 
 
-def confidence(results, px_per_bh=None):
-    """Calibrated tier for the top decode: "high", "medium" or "low".
+# Logistic model of "the top reading is exact" over conf_vector (intercept first) and its tier
+# thresholds, fitted by train/calibrate.py on the real development photos and KeyNet. The thresholds
+# are set on real photos: at or above CONF_HIGH, readings were exact about two times in three
+# (KeyNet: 99.5%); from CONF_MEDIUM, about half the time; below it, about one time in ten (RESEARCH.md
+# section 30). Mirrored in web/src/lib/decode.ts.
+CONF_BETA = (-8.1213, -2.8126, 0.4195, 0.4355, 0.2617)
+CONF_HIGH = 0.5722
+CONF_MEDIUM = 0.3018
 
-    Sharp photos: real keys deviate from spec (wear, tolerances, rounded flanks), so absolute fit
-    error is not comparable across resolutions. There the evidence is relative: how much worse the
-    best alternative depth fits (min cut margin / fit error), and how clearly the key type wins.
-    Low-resolution photos (KeyNet-like) keep the absolute rule calibrated on KeyNet.
-    """
-    if not results:
-        return "low"
+
+def conf_prob(results, px_per_bh=None):
+    """Modelled probability that the top decode is exact."""
     r = results[0]
     # Smallest margin: any single cut moved (at the chosen alignment) or the best different bitting
     # at any alignment the exact search visited (dpdecode alt_margin).
     mm = min(list(r.get("cut_margins") or [0.0]) + ([r["alt_margin"]] if "alt_margin" in r else []))
     gap = results[1]["score"] - r["score"] if len(results) > 1 else 1.0
-    if px_per_bh and px_per_bh >= HIRES_PPB:
-        ratio = mm / max(r["err"], 1e-6)
-        if ratio >= 0.25 and gap >= 0.002:
-            return "high"
-        if ratio >= 0.12 and gap >= 0.001:
-            return "medium"
+    z = CONF_BETA[0] + sum(b * v for b, v in zip(CONF_BETA[1:], conf_vector(r["err"], mm, gap, px_per_bh)))
+    return float(1.0 / (1.0 + np.exp(-z)))
+
+
+def confidence(results, px_per_bh=None):
+    """Calibrated tier for the top decode: "high", "medium" or "low"."""
+    if not results:
         return "low"
-    if r["err"] <= 0.006 and mm >= 0.0015:
-        return "high"
-    if r["err"] <= 0.008:
-        return "medium"
-    return "low"
+    p = conf_prob(results, px_per_bh)
+    return "high" if p >= CONF_HIGH else "medium" if p >= CONF_MEDIUM else "low"
 
 
 def tilt_from_faces(near_top, near_bot, far_top, far_bot, thickness_bh=0.25):

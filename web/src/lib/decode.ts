@@ -29,7 +29,6 @@ const ANISO_PRIOR = 0.5;
 const BETA_PRIOR = 0.1;
 const BETA_HIRES = 1.0;
 const GAMMA_PRIOR = 0.1;
-const HIRES_PPB = 80;
 let aniso = ANISO_PRIOR;
 let betaPrior = BETA_PRIOR;
 let xramp = NaN;
@@ -742,22 +741,34 @@ export function shoulderCropX(d: Decode): number {
 
 export type Tier = 'high' | 'medium' | 'low';
 
-/** Calibrated confidence tier; mirrors confidence() in train/decode.py. */
-export function confidence(results: Decode[], pxPerBh?: number): Tier {
-  if (!results.length) return 'low';
+// Logistic confidence model and tier thresholds fitted by train/calibrate.py; mirrors decode.py.
+const CONF_BETA = [-8.1213, -2.8126, 0.4195, 0.4355, 0.2617];
+const CONF_HIGH = 0.5722;
+const CONF_MEDIUM = 0.3018;
+
+/** Features of the confidence model; mirrors conf_vector() in train/decode.py. */
+export function confVector(err: number, mm: number, gap: number, ppb?: number): number[] {
+  const lg = (v: number) => Math.log(Math.max(v, 1e-4));
+  const p = ppb && Number.isFinite(ppb) ? ppb : 45;
+  return [lg(err), lg(mm), lg(Math.min(gap, 1)), Math.log(Math.max(p, 10) / 80)];
+}
+
+/** Modelled probability that the top decode is exact; mirrors conf_prob() in train/decode.py. */
+export function confProb(results: Decode[], pxPerBh?: number): number {
   const r = results[0];
   // Smallest margin: any single cut moved, or the best different bitting the exact search visited.
   const mm = Math.min(...(r.margins.length ? r.margins : [0]), r.altMargin ?? Infinity);
   const gap = results.length > 1 ? results[1].score - r.score : 1;
-  if (pxPerBh && pxPerBh >= HIRES_PPB) {
-    const ratio = mm / Math.max(r.err, 1e-6);
-    if (ratio >= 0.25 && gap >= 0.002) return 'high';
-    if (ratio >= 0.12 && gap >= 0.001) return 'medium';
-    return 'low';
-  }
-  if (r.err <= 0.006 && mm >= 0.0015) return 'high';
-  if (r.err <= 0.008) return 'medium';
-  return 'low';
+  const v = confVector(r.err, mm, gap, pxPerBh);
+  const z = CONF_BETA[0] + v.reduce((s, x, i) => s + CONF_BETA[i + 1] * x, 0);
+  return 1 / (1 + Math.exp(-z));
+}
+
+/** Calibrated confidence tier; mirrors confidence() in train/decode.py. */
+export function confidence(results: Decode[], pxPerBh?: number): Tier {
+  if (!results.length) return 'low';
+  const p = confProb(results, pxPerBh);
+  return p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM ? 'medium' : 'low';
 }
 
 /** True when the runner-up bitting (altMargin) is what holds the tier down: without it the top
