@@ -21,7 +21,7 @@ from shapely.geometry import MultiPoint, Polygon, box
 from shapely.ops import unary_union
 
 sys.path.insert(0, str(Path(__file__).parent))
-from geometry import key_outline, random_bitting  # noqa: E402
+from geometry import REAL_SHAPE, key_outline, random_bitting  # noqa: E402
 from specs import FAMILIES, FAMILY_NAMES, FAMILY_WEIGHTS, landmarks, random_family, random_grooves  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -204,6 +204,86 @@ def skin_material(rng):
     b.inputs["Subsurface Weight"].default_value = 0.3
     b.inputs["Subsurface Radius"].default_value = (0.004, 0.002, 0.001)
     return mat
+
+
+def real_finger_materials(rng):
+    """Skin with pores, creases and blotches, and a nail."""
+    mat, nodes, links, b = node_mat("skin")
+    t = rng.random()  # light to dark
+    base = [a * (1 - t) + c * t for a, c in zip((0.72, 0.42, 0.31), (0.12, 0.055, 0.032))]
+    b.inputs["Roughness"].default_value = rng.uniform(0.35, 0.6)
+    b.inputs["Subsurface Weight"].default_value = rng.uniform(0.1, 0.3)
+    b.inputs["Subsurface Radius"].default_value = (0.0035, 0.0012, 0.0006)
+    coord = nodes.new("ShaderNodeTexCoord")
+    blotch = nodes.new("ShaderNodeTexNoise")
+    blotch.inputs["Scale"].default_value = rng.uniform(100, 260)  # object coordinates in metres
+    links.new(coord.outputs["Object"], blotch.inputs["Vector"])
+    ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position, ramp.color_ramp.elements[1].position = 0.3, 0.7
+    k = rng.uniform(0.7, 0.9)
+    ramp.color_ramp.elements[0].color = (base[0], base[1] * k, base[2] * k, 1)
+    ramp.color_ramp.elements[1].color = (*base, 1)
+    links.new(blotch.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+    pores = nodes.new("ShaderNodeTexVoronoi")
+    pores.inputs["Scale"].default_value = rng.uniform(1800, 3200)
+    links.new(coord.outputs["Object"], pores.inputs["Vector"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = rng.uniform(0.15, 0.45)
+    bump.inputs["Distance"].default_value = 0.0001
+    links.new(pores.outputs["Distance"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], b.inputs["Normal"])
+    nail, _, _, n = node_mat("nail")
+    n.inputs["Base Color"].default_value = (*[min(1.0, c * f) for c, f in zip(base, (1.12, 1.2, 1.25))], 1)
+    n.inputs["Roughness"].default_value = rng.uniform(0.15, 0.4)
+    n.inputs["Coat Weight"].default_value = rng.uniform(0.0, 0.6)
+    return mat, nail
+
+
+def finger_mesh(rng, sx, sy, sz):
+    """A finger along y (metres) with its tip at +sy and its body running back past -sy: rounded tip,
+    slightly thicker joints with skin folds, a flattened pad and a nail on the upper side (+z)."""
+    n, m = 40, 90
+    y0, y1 = -2.2 * sy, sy
+    joint, fold = sy - 3.2 * sx, 0.035 * sx
+    ys = y1 - (y1 - y0) * np.linspace(0, 1, m) ** 1.6
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    nail_len, nail_w = rng.uniform(1.0, 1.5) * sx, rng.uniform(0.6, 0.8)
+    verts, faces, nail = [], [], []
+    for y in ys:
+        d = (y1 - y) / (1.25 * sx)
+        w = math.sqrt(max(1 - (1 - min(d, 1.0)) ** 2, 1e-4)) * (1 + 0.05 * min((y1 - y) / (4 * sx), 2.0))
+        w *= 1 + 0.05 * math.exp(-((y - joint) / (0.7 * sx)) ** 2)
+        folds = sum(math.exp(-((y - joint - o * sx) / (0.06 * sx)) ** 2) for o in (-0.22, 0.0, 0.2))
+        for t in a:
+            x, z = math.cos(t), math.sin(t)
+            rr = w - fold / sx * folds * (0.6 + 0.4 * abs(z))
+            zz = z * (0.9 if z < 0 else 1.0)
+            if z > 0 and 0.15 * sx < y1 - y < 0.15 * sx + nail_len and abs(x) < nail_w:
+                zz = min(zz, 0.9) + 0.02
+            verts.append((x * rr * sx, y, zz * rr * sz))
+    for i in range(m - 1):
+        for j in range(n):
+            k = (j + 1) % n
+            faces.append((i * n + j, i * n + k, (i + 1) * n + k, (i + 1) * n + j))
+            ym, t = (ys[i] + ys[i + 1]) / 2, a[j] + math.pi / n
+            nail.append(math.sin(t) > 0.3 and abs(math.cos(t)) < nail_w and 0.15 * sx < y1 - ym < 0.15 * sx + nail_len)
+    faces.append(tuple(range(n)))
+    nail.append(False)
+    me = bpy.data.meshes.new("finger")
+    me.from_pydata(verts, [], faces)
+    for f, is_nail in zip(me.polygons, nail):
+        f.use_smooth, f.material_index = True, int(is_nail)
+    me.update()
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    fo = bpy.data.objects.new("finger", me)
+    bpy.context.collection.objects.link(fo)
+    return fo
 
 
 # ------------------------------------------------------------------- key mesh
@@ -1185,6 +1265,24 @@ def add_finger(key, fam, meta, rng, lift, kind):
     fo.location = key.matrix_world @ Vector((local[0], local[1], 0))
     fo.location.z = z
     fo.rotation_euler = (0, 0, rot)
+    if REAL_SHAPE > 0:
+        # The same place and size, as a finger whose body leads away from the blade.
+        loc, (sx, sy, sz) = fo.location.copy(), fo.scale
+        bpy.data.objects.remove(fo)
+        fo = finger_mesh(rng, sx, sy, sz)
+        if kind == "back":
+            rot += math.pi  # the thumb comes from the bow
+        elif kind == "free":
+            mid = key.matrix_world @ Vector((L / 2, H / 2, 0))
+            if (mid.x - loc.x) * -math.sin(rot) + (mid.y - loc.y) * math.cos(rot) < 0:
+                rot += math.pi
+        elif rng.random() < 0.5:
+            rot += math.pi
+        fo.location = loc
+        fo.rotation_euler = (rng.uniform(-0.08, 0.08), rng.uniform(-0.5, 0.5) + (math.pi if rng.random() < 0.35 else 0.0), rot)
+        for mt in real_finger_materials(rng):
+            fo.data.materials.append(mt)
+        return fo
     fo.data.materials.append(skin_material(rng))
     return fo
 
