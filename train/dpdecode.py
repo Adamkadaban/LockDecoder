@@ -157,6 +157,45 @@ def _dp_core(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx, A
     return be, idx, bg
 
 
+def _load_native():
+    """dpcore.c compiled for this machine (cached by source and CPU), or None without a C compiler."""
+    import ctypes, hashlib, os, platform, subprocess, tempfile
+    from pathlib import Path
+    if os.environ.get("LD_NATIVE") == "0":
+        return None
+    src = Path(__file__).with_name("dpcore.c")
+    try:
+        key = hashlib.md5(src.read_bytes() + (platform.node() + platform.machine()).encode()).hexdigest()[:12]
+        lib = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "lockdecoder" / f"dpcore-{key}.so"
+        if not lib.exists():
+            lib.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(suffix=".so", dir=lib.parent)
+            os.close(fd)
+            subprocess.run([os.environ.get("CC", "cc"), "-O3", "-march=native", "-mprefer-vector-width=512", "-ffp-contract=off",
+                            "-fno-math-errno", "-fno-trapping-math", "-shared", "-fPIC", str(src), "-o", tmp, "-lm"],
+                           check=True, capture_output=True)
+            os.replace(tmp, lib)
+        fn = ctypes.CDLL(str(lib)).dp_core
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    i, d, p = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
+    fn.argtypes = [i, i, i, i, p, p, p, p, p, p, p, i, d, d, d, p, p, p, p, p]
+    fn.restype = d
+    return fn
+
+
+_native = _load_native()
+
+
+def _dp_native(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx, A, B, T, pen):
+    P = len(xt_st)
+    out = np.empty(P + 1, np.int64)
+    a = [np.ascontiguousarray(v) for v in (hc, xt, persp, s_idx, xt_st, roots, codes, A, B, T, pen)]
+    q = [v.ctypes.data for v in a]
+    e = _native(len(hc), P, len(roots), len(A), *q[:7], macs, flat, slope, sx, *q[7:], out.ctypes.data)
+    return e, out[:P], int(out[P])
+
+
 DP_W_ROOT = 0.0   # extra weight on columns over a cut's root flat (wear rounds peaks and flanks, not roots)
 DP_W_PEAK = 1.0   # weight of columns far from every root (peaks between cuts)
 
@@ -193,10 +232,14 @@ def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,), coarse=False):
     A, B, T = np.meshgrid(np.asarray(a, float) * DP_A_CENTER, np.asarray(beta, float),
                           np.asarray(D.TOPS if D.MCAP <= 0 and (DP_TOPS_COARSE or not coarse) else (1.0,), float), indexing="ij")
     A, B, T = A.ravel().copy(), B.ravel().copy(), T.ravel().copy()
-    e, idx, g = _dp_core(h[cols].astype(np.float64), xt, persp, s_idx, np.asarray(xs_true, np.float64),
-                         f.roots.astype(np.float64), f.codes.astype(np.int64), int(f.macs), float(f.flat),
-                         float(f.slope), float(sx), A, B, T, D.TOP_PRIOR * (T - 1.0) ** 2 + DP_BETA_PRIOR * B ** 2 + DP_A_PRIOR * ((sx * A if DP_GAMMA_CENTER else A) - (1.0 if DP_GAMMA_CENTER else DP_A_CENTER)) ** 2,
-                         _weights(f, xt, np.asarray(xs_true, np.float64)), float(D.MCAP), bool(D.MCAP_MAX))
+    pen = (D.TOP_PRIOR * (T - 1.0) ** 2 + DP_BETA_PRIOR * B ** 2
+           + DP_A_PRIOR * ((sx * A if DP_GAMMA_CENTER else A) - (1.0 if DP_GAMMA_CENTER else DP_A_CENTER)) ** 2)
+    args = (h[cols].astype(np.float64), xt, persp, s_idx, np.asarray(xs_true, np.float64), f.roots.astype(np.float64),
+            f.codes.astype(np.int64), int(f.macs), float(f.flat), float(f.slope), float(sx), A, B, T, pen)
+    if _native is not None and D.MCAP <= 0 and DP_W_ROOT == 0.0 and DP_W_PEAK == 1.0:
+        e, idx, g = _dp_native(*args)
+    else:
+        e, idx, g = _dp_core(*args, _weights(f, xt, np.asarray(xs_true, np.float64)), float(D.MCAP), bool(D.MCAP_MAX))
     return float(e), idx, float(A[g]), float(B[g])
 
 
