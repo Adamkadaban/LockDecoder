@@ -4,6 +4,7 @@ Key frame: x runs along the blade from the shoulder (x=0) toward the tip,
 y is measured up from the blade back (y=0) toward the bitting edge,
 z is the thickness axis (faces at +-thickness/2).
 """
+import os
 from dataclasses import dataclass, field, replace
 
 IN = 25.4
@@ -46,12 +47,16 @@ SC1 = Family(
     grooves=((1.3, 2.6, 1, 0.55), (3.6, 4.7, -1, 0.6), (5.4, 6.3, 1, 0.45)),
 )
 
+# Shoulder to tip of Kwikset blanks: 1.077 in is the median of 35 real KW1 photos, scaled by their cut
+# spacing. The earlier render sets (REAL_SHAPE unset, see geometry.py) used .99.
+KW_LEN = 1.077 if float(os.environ.get("REAL_SHAPE", 0)) > 0 else 0.99
+
 # Kwikset KW1: Kwikset spec chart (.335 blade, 1=.329 ... 7=.191), 90 degree cutter.
 KW1 = Family(
     name="KW1", pins=5, first_cut=0.247 * IN, spacing=0.150 * IN,
     root0=0.329 * IN, increment=0.023 * IN, depths=tuple(range(1, 8)), macs=4,
     cutter_angle=90.0, flat=0.080 * IN, blade_h=0.335 * IN,
-    thickness=0.080 * IN, blade_len=0.99 * IN,
+    thickness=0.080 * IN, blade_len=KW_LEN * IN,
     grooves=((1.2, 2.3, -1, 0.5), (3.0, 4.2, 1, 0.55), (5.2, 6.0, -1, 0.4)),
 )
 
@@ -74,6 +79,8 @@ def _catalog_families():
             blade_len = (c["first_cut"] + (n - 1) * c["spacing"] + 0.20) * IN
         else:
             blade_len = (c["first_cut"] + (n - 1) * c["spacing"] + 0.17) * IN
+        if c["id"] == "KW1P" and KW_LEN > 1:
+            blade_len = KW_LEN * IN
         out[c["id"]] = Family(
             name=c["id"], pins=n, first_cut=c["first_cut"] * IN, spacing=c["spacing"] * IN,
             root0=c["root0"] * IN, increment=c["increment"] * IN, depths=tuple(range(lo, hi + 1, step)),
@@ -141,14 +148,15 @@ CANON_H = round((CANON_Y1 - CANON_Y0) * CANON_PX_PER_MM)  # 320
 TIP_END = (0.12, 0.40)  # tip end face spans these fractions of blade height
 
 
-def landmarks(f: Family, blade_len: float | None = None):
-    """Landmark positions on the outline, in the key frame (mm)."""
+def landmarks(f: Family, blade_len: float | None = None, tip=None):
+    """Landmark positions on the outline, in the key frame (mm). tip: (height of the point, back bevel)
+    of a real_tip outline; the back landmark then stays on the straight part of the back."""
     L = blade_len or f.blade_len
     return {
         "shoulder_bit": (0.0, f.blade_h),
         "shoulder_back": (0.0, 0.0),
-        "back_tip": (L - 2.5, 0.0),
-        "tip": (L, f.blade_h * sum(TIP_END) / 2),
+        "back_tip": (L - max(2.5, tip[1] if tip else 0.0), 0.0),
+        "tip": (L, tip[0] if tip else f.blade_h * sum(TIP_END) / 2),
     }
 
 

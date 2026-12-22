@@ -66,6 +66,9 @@ PLATED = float(os.environ.get("PLATED", 0.0))
 # AMERICAN=p: American Lock keys get the American bow and wide neck (short or long) with probability p.
 # Off by default so earlier recipes render the same scenes.
 AMERICAN = float(os.environ.get("AMERICAN", 0.0))
+# REAL_SHAPE=p (geometry.py): keys with the shapes measured on real photos. Their grooves are wide and run
+# 1 to 9 mm past the shoulder before the cutter lifts out. The other keys' grooves end squarely 1.0 to
+# 2.5 mm behind the shoulder, a cue that real photos lack.
 LENS = os.environ.get("LENS", "")  # e.g. "22,30": phone main camera range (35 mm equivalent)
 # SAMPLES: Cycles sample counts drawn per scene (OptiX denoised). 16 looks the same as 24 to 48 at a
 # fraction of the time; the default keeps earlier recipes' draws.
@@ -234,8 +237,9 @@ def poly_to_object(poly, name, thickness, z_center=0.0):
     return obj
 
 
-def groove_cutter(rng, x0, x1, y0, y1, z_face, face, depth, kind=None):
-    """Prism along x whose (y, z) cross-section is a V, trapezoid, rounded channel or edge rabbet."""
+def groove_cutter(rng, x0, x1, y0, y1, z_face, face, depth, kind=None, radius=None):
+    """Prism along x whose (y, z) cross-section is a V, trapezoid, rounded channel or edge rabbet. With a
+    radius (mm) the end at x0 rises out of the face along the arc of a milling cutter."""
     import bmesh
     kind = kind or rng.choice(["V", "trap", "round"])
     w = y1 - y0
@@ -251,16 +255,20 @@ def groove_cutter(rng, x0, x1, y0, y1, z_face, face, depth, kind=None):
         sec = [(y0, eps), (y0, -depth), (y1, -depth), (y1 + wall, eps)]
     else:
         sec = [(y0, eps)] + [(ym - w / 2 * math.cos(a), -depth * math.sin(a)) for a in np.linspace(0.15, math.pi - 0.15, 12)] + [(y1, eps)]
-    sec = [(y, z_face + face * z) for y, z in sec]
+    stops = [(x0, 0.0), (x1, 0.0)]  # (x, lift)
+    if radius:
+        run = math.sqrt(2 * radius * depth)
+        stops = [(x0 - run * k / 8, (run * k / 8) ** 2 / (2 * radius)) for k in range(8, 0, -1)] + stops
     bm = bmesh.new()
-    a = [bm.verts.new((x0, y, z)) for y, z in sec]
-    b = [bm.verts.new((x1, y, z)) for y, z in sec]
     n = len(sec)
-    for i in range(n):
-        j = (i + 1) % n
-        bm.faces.new([a[i], a[j], b[j], b[i]])
-    bm.faces.new(list(reversed(a)))
-    bm.faces.new(b)
+    # The top of the prism stays level so that the lifted sections still clear the face.
+    rings = [[bm.verts.new((x, y, z_face + face * (z if z > 0 else z + lift))) for y, z in sec] for x, lift in stops]
+    for a, b in zip(rings, rings[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new([a[i], a[j], b[j], b[i]])
+    bm.faces.new(list(reversed(rings[0])))
+    bm.faces.new(rings[-1])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     me = bpy.data.meshes.new("groove")
     bm.to_mesh(me)
@@ -347,10 +355,24 @@ def make_key(f, bitting, rng, mat, wear, head_style=None, plated=False):
         grooves.append((-1.0, rng.uniform(0.4, 1.9), face, rng.uniform(0.2, 0.42) * t, "rabbet"))
         if rng.random() < 0.35:
             grooves.append((-1.0, rng.uniform(0.4, 1.9), -face, rng.uniform(0.2, 0.42) * t, "rabbet"))
+    real = random.Random(repr((f.name, tuple(bitting), round(meta["blade_len"], 6), "grooves"))) if meta["real"] else None
+    if real:
+        run = real.uniform(1.0, 9.0)
+        if real.random() < 0.8:  # one groove dominates a real blade's face
+            i = real.randrange(len(grooves))
+            y0, y1, face, depth, kind = grooves[i]
+            c, w = (y0 + y1) / 2, real.uniform(1.6, 3.0)
+            grooves[i] = (c - w / 2, c + w / 2, face, depth, kind)
+        if real.random() < 0.3:  # shallow milled step along the bitting side
+            grooves.append((real.uniform(0.45, 0.7) * f.blade_h, f.blade_h + 6.0, real.choice([1, -1]), real.uniform(0.05, 0.15) * t, "rabbet"))
     for (y0, y1, face, depth, kind) in grooves:
         x0 = -2.5 + rng.uniform(0, 1.5)
+        radius = None
+        if real:
+            x0 = -max(0.3, run + real.uniform(-1.0, 1.0))
+            radius = real.uniform(8.0, 30.0) if real.random() < 0.8 else None
         x1 = meta["blade_len"] + 3
-        c = groove_cutter(rng, x0, x1, y0, y1, face * t / 2, face, depth, kind)
+        c = groove_cutter(rng, x0, x1, y0, y1, face * t / 2, face, depth, kind, radius)
         mod = obj.modifiers.new("groove", "BOOLEAN")
         mod.object = c
         mod.operation = "DIFFERENCE"
@@ -1078,7 +1100,7 @@ def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
             spec=dict(stop=fam.stop, pins=fam.pins, first_cut=fam.first_cut, spacing=fam.spacing, root0=fam.root0,
                       increment=fam.increment, depths=list(fam.depths), cutter_angle=fam.cutter_angle,
                       flat=fam.flat, blade_h=fam.blade_h, thickness=fam.thickness),
-            landmarks=landmarks(fam, meta["blade_len"]),
+            landmarks=landmarks(fam, meta["blade_len"], meta["tip"]), real_shape=meta["real"],
             roots=[(fam.cut_x(i, meta["blade_len"]), fam.root_height(c)) for i, c in enumerate(bitting)],
         stop=fam.stop,
         )
@@ -1457,7 +1479,7 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
             spec=dict(stop=fam.stop, pins=fam.pins, first_cut=fam.first_cut, spacing=fam.spacing, root0=fam.root0,
                       increment=fam.increment, depths=list(fam.depths), cutter_angle=fam.cutter_angle,
                       flat=fam.flat, blade_h=fam.blade_h, thickness=fam.thickness),
-            landmarks=landmarks(fam, L),
+            landmarks=landmarks(fam, L, meta["tip"]), real_shape=meta["real"],
             roots=[(fam.cut_x(i, L), fam.root_height(c)) for i, c in enumerate(bitting)],
             stop=fam.stop, scene_idx=idx, preset="wide",
         )
