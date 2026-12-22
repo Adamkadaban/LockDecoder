@@ -1189,7 +1189,7 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
     grooves_random = fam.name != "RANDOM" and rng.random() < 0.4
     if grooves_random:
         fam = replace(fam, grooves=random_grooves(rng, fam.blade_h))
-    # Real blanks are often taller than the chart (section 23); the cut roots stay where they are.
+    # Real blanks are often taller than the chart; the cut roots stay where they are.
     tall = rng.uniform(1.0, 1.10) if fam.name != "RANDOM" and rng.random() < 0.5 else 1.0
     fam = replace(fam, blade_h=fam.blade_h * tall)
     bitting = random_bitting(fam, rng)

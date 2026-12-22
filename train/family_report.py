@@ -1,4 +1,4 @@
-"""Per-family report on cached pipeline outputs (npz from cache_photos.py / cache_bench.py).
+"""Per-family report on cached pipeline outputs (npz from cache_keynet.py / cache_bench.py / cache_real.py).
 
 For every catalog family: n, fully automatic exact (family and every cut), exact when the family is
 given (user picked or confirmed the key type), cut accuracy, and where automatic family errors went.

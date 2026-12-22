@@ -1,4 +1,0 @@
-== base
-family    n   auto   lb95   phys  given   lb95    cut  auto family errors
-SC1       9  1.000  0.717  1.000  1.000  0.717  1.000  
-ALL       9  1.000  0.717  1.000  1.000  0.717   worst given 1.000

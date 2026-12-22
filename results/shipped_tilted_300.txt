@@ -1,6 +1,0 @@
-== base
-family    n   auto   lb95   phys  given   lb95    cut  auto family errors
-SC4     100  0.830  0.756  0.830  0.880  0.813  0.925  SC1:5 AM:2 M1:1
-SA      100  0.930  0.873  0.930  0.940  0.885  0.952  BEST7:2 Y2:1 WR5:1 M1:1
-CR6     100  0.840  0.767  0.840  0.940  0.885  0.965  BEST7:4 SC4:3 SC1:2 AR:2 LW5:1 KW10:1 M1:1 AM:1 SA:1
-ALL     300  0.867  0.830  0.867  0.920  0.889   worst given 0.880

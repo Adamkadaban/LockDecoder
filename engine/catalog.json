@@ -7,7 +7,7 @@
   "SC": "Schlage key spec chart (lsamichigan.org SCHLAGE_KeySpecs.pdf)",
   "KS": "Kwikset key spec chart (archive.org Kwikset_KeySpecs.pdf)",
   "CUT": "Framon FC10031 Schlage cutter (100 deg, .031 flat); Hudson CW-1014 Kwikset cutter (.080 flat)",
-  "KBS": "Key Bitting Specifications, Tyler J. Thomas (lsamichigan.org/Tech/KeyBittingSpecifications-TylerJThomas.pdf; local copy data/specs_src)",
+  "KBS": "Key Bitting Specifications, Tyler J. Thomas (lsamichigan.org/Tech/KeyBittingSpecifications-TylerJThomas.pdf)",
   "KC": "zinongli/KeyCopier key_formats.c (Lockwood LW4/LW5 definitions)",
   "DOP": "deviantollam/Key-and-Pin-Decoding pinning charts (Corbin DH/Z, Sargent, Weiser)"
  },

@@ -1,6 +1,6 @@
 # LockDecoder
 
-Photograph a house or padlock key to read its key type and bitting code. Runs entirely in the browser — photos never leave your device.
+Photograph a house or padlock key to read its key type and bitting code. Runs entirely in the browser, so photos never leave your device.
 
 **Try it:** [key.hackback.zip](https://key.hackback.zip)
 
@@ -26,7 +26,7 @@ Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `v1.2.0` models (`locator v7` + `reader s3b`). Per-type tables are in [`results/`](results/) and full experiment notes in [`RESEARCH.md`](RESEARCH.md).
+Exact whole-key accuracy (every cut right) for the shipped `v1.2.0` models (`locator v7` + `reader s3b`). Per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Auto | Type given |
 |---|---:|---:|---:|
@@ -37,7 +37,7 @@ Exact whole-key accuracy (every cut right) for the shipped `v1.2.0` models (`loc
 | Synthetic hard renders (glare, touching keys, finishes) | 400 | 80.8% | 88.0% |
 | American Lock renders (5- and 6-pin) | 200 | 97.5% | 97.5% |
 
-Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Real-photo coverage outside Schlage SC1 is still limited; every other type is currently evaluated on synthetic renders only.
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Casual photos are much harder than these sets: on 234 labelled photos found online, 30% were read exactly automatically and 38% with the key type picked. Real-photo coverage outside Schlage SC1 is still limited.
 
 ## Run locally
 
@@ -50,12 +50,9 @@ npm run dev
 
 ## Docs
 
-- [`docs/HISTORY.md`](docs/HISTORY.md) — development history, what worked and what didn't
-- [`docs/TRAINING.md`](docs/TRAINING.md) — synthetic rendering, datasets, and training
-- [`docs/PHOTOS.md`](docs/PHOTOS.md) — contributing labelled key photos
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — repo layout, adding key types, and browser parity
-- [`web/README.md`](web/README.md) — web app internals, WASM SIMD build, and tests
-- [`RESEARCH.md`](RESEARCH.md) — detailed experiment logs
+- [`docs/TRAINING.md`](docs/TRAINING.md): synthetic rendering, datasets, and training
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): repo layout, adding key types, and browser parity
+- [`web/README.md`](web/README.md): web app internals, WASM SIMD build, and tests
 
 ## License
 

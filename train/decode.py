@@ -51,7 +51,7 @@ def load_families():
 
 
 FAMILIES = load_families()
-# Decoder knobs (swept in decoder_lab.py).
+# Decoder knobs (compared with bench_decoder.py).
 BETA_PRIOR = 0.1      # penalty weight on the vertical datum offset beta
 GAMMA_PRIOR = 0.1     # penalty weight on the depth scale gamma - 1
 FIX_DATUM = False     # if True, beta = 0 and gamma = 1 (datum from the uncut-blade normalisation)
@@ -88,7 +88,7 @@ TRIM = 1.0  # fraction of columns kept (smallest residuals) when scoring a fit; 
 # Prior penalty (bh error units) reflecting how common each family is among house keys. Weiser's
 # finer depth grid and wider cutter fit worn or blurred Kwikset keys better than Kwikset's own spec,
 # and Kwikset keys are far more common: at 0.012 the development photos gained 4 Kwikset readings and
-# lost none, for 6 of 118 Weiser development renders (RESEARCH.md section 30).
+# lost none, for 6 of 118 Weiser development renders.
 PRIOR = {"KW1": 0.0, "SC1": 0.0, "KW10": 0.001, "SC4": 0.001, "WR5": 0.012, "WR6": 0.012, "Y1": 0.003, "M1": 0.003}
 
 
@@ -146,7 +146,7 @@ def blade_frame(top, bot):
 
 # A dip past the last station that never rises again was penalised as a missed cut, but the tip taper
 # of real keys looks the same (a handheld SC1 read as Yale). Off: identical exact accuracy on KeyNet,
-# real web, BSides and 366 balanced renders, 3 more type errors on already-wrong tilted renders.
+# real web photos and 366 balanced renders, 3 more type errors on already-wrong tilted renders.
 DIP_CHECK = False
 RAMP_WINDOW = False  # score fits up to the start of the tip ramp, so uncut-looking cuts count
 _xramp = np.nan
@@ -280,9 +280,9 @@ MCAP_MAX = False
 # Candidate uncut tops (blade-height units) for MCAP <= 0. Some real blanks are taller than the catalog
 # height; with only the catalog top the fit explains a taller plateau by reading every cut one step
 # deep. Each top above 1 costs TOP_PRIOR * (top - 1)^2, so renders built to the catalog keep top 1.
-# Real Kwikset and American Lock blanks fit best 3 to 9% taller than the catalog (train/spec_fit.py). Tried in
-# the fine search only (dpdecode.DP_TOPS_COARSE): 2 more of 34 held-out web photos, no loss on KeyNet,
-# BSides or renders, at about 1.5 times the matching time (RESEARCH.md sections 21 and 23).
+# Real Kwikset and American Lock blanks fit best 3 to 9% taller than the catalog. Tried in
+# the fine search only (dpdecode.DP_TOPS_COARSE): 2 more of 34 held-out web photos, no loss on KeyNet
+# or renders, at about 1.5 times the matching time.
 TOPS = (1.0, 1.04, 1.08)
 TOP_PRIOR = 1.0
 
@@ -652,7 +652,7 @@ def cos_from_offset(far_offset, thick):
 # measured from. When the locator anchors the crop at the bow, the crop's height unit is the neck and
 # the shoulder step sits past where blade_frame looks for it. For NECK_FAMS a sharp step at
 # x in NECK_X is taken as the shoulder: the edge is re-anchored there and rescaled by NECK_R (neck
-# height / blade height), decoded again, and kept if it fits better (RESEARCH.md section 26).
+# height / blade height), decoded again, and kept if it fits better.
 NECK_FAMS = ("AM", "AM5")
 NECK_X = (0.3, 1.7)
 NECK_R = (1.2, 1.3)
@@ -823,8 +823,8 @@ def conf_vector(err, mm, gap, ppb):
 # Logistic model of "the top reading is exact" over conf_vector (intercept first) and its tier
 # thresholds, fitted by train/calibrate.py on the real development photos and KeyNet. The thresholds
 # are set on real photos: at or above CONF_HIGH, readings were exact about two times in three
-# (KeyNet: 99.5%); from CONF_MEDIUM, about half the time; below it, about one time in ten (RESEARCH.md
-# section 30). Mirrored in web/src/lib/decode.ts.
+# (KeyNet: 99.5%); from CONF_MEDIUM, about half the time; below it, about one time in ten.
+# Mirrored in web/src/lib/decode.ts.
 CONF_BETA = (-8.1213, -2.8126, 0.4195, 0.4355, 0.2617)
 CONF_HIGH = 0.5722
 CONF_MEDIUM = 0.3018

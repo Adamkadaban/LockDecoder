@@ -2,7 +2,7 @@
 
 This guide explains how the codebase fits together and how to add a key type, change the decoder, generate training renders, train models, or work on the browser app.
 
-Code and documentation contributions are accepted under the [MIT license](LICENSE). Photos contributed through [`docs/PHOTOS.md`](docs/PHOTOS.md) are not published and are handled as that page describes; third-party files keep the licenses listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Code and documentation contributions are accepted under the [MIT license](LICENSE). Third-party files keep the licenses listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Architecture at a glance
 
@@ -32,7 +32,7 @@ LockDecoder splits perception (learned) from key geometry (exact specs):
 3. **Add a synthetic render weight** in `engine/specs.py` (`FAMILY_WEIGHTS`) if you want the type sampled during synthetic training renders.
 4. **Sync and verify browser parity:**
    ```bash
-   cd train && ../.venv/bin/python export_parity.py ../runs/analysis/l5r8/realdev 20 /tmp/parity.json
+   cd train && ../.venv/bin/python export_parity.py ../runs/analysis/my_tag/keynet 20 /tmp/parity.json
    cd ../web && npm run sync && npx tsx scripts/parity.ts /tmp/parity.json /tmp/parity_out.json
    ```
    Automatic decode, type-given decode, and confidence tier must match 100% between Python and TypeScript.
@@ -63,19 +63,19 @@ Check that projected outlines align with the rendered key face, exposures are no
 
 See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 
-- **Never tune on held-out test sets.** Use `data/synth/dev_*`, `data/keynet` (`val`), and `data/real_web` (`split == "dev"`) for development. Keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) and `data/real_web` (`split == "test"`) strictly for final scoring. (The `real_web` test split was used to choose the December 3 changes, RESEARCH.md section 23, so new real photos are needed for an untouched test.) Keyharvest records (`data/keyharvest/manifest.jsonl`) are split by source in `train/kh_split.py`: `train` and `val` are development photos, `test` is scored once per candidate. They are not openly licensed, so they are used for evaluation only; the shipped models train on renders and KeyNet.
+- **Never tune on held-out test sets.** Use `data/synth/dev_*` and `data/keynet` (`val`) for development and keep `data/synth/big_*` (rendered with disjoint `data/assets_test`) strictly for final scoring. The labelled online photos behind the real-photo numbers are not openly licensed and are not published; they are used for evaluation only, and the shipped models train on renders and KeyNet.
 - **Avoid cyclic sampling bugs.** Benchmarks rendered with `FAMILY_CYCLE=1` cycle across all families in order; never take a stride that shares a factor with the family count (e.g. `1/6` of 18 only hits 3 families). Score the full set or use a balanced per-family sample.
-- **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet and `real_web` before promoting a checkpoint:
+- **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet, and on labelled photos of your own if you have them (`eval_photos.py`), before promoting a checkpoint:
   ```bash
   cd train
   LD_LOCATOR=../runs/locator_v7/last.pt LD_READER=../runs/reader_s3b/last.pt \
-    ./eval_all.sh my_tag keynet realdev
+    ./eval_all.sh my_tag keynet
   ../.venv/bin/python family_report.py ../runs/analysis/my_tag/keynet --rowcache
   ```
   Real photos come from few sources each (a video, a post, a listing), so compare models with source-clustered intervals and a paired test rather than raw percentages:
   ```bash
-  ../.venv/bin/python bench_decoder.py ../runs/analysis/my_tag/kh_dev ../runs/analysis/my_tag/realdev --rows ../runs/analysis/my_tag/rows
-  ../.venv/bin/python eval_report.py ../runs/analysis/shipped/rows/*.jsonl --vs ../runs/analysis/my_tag/rows/*.jsonl --kh-splits train,val --by-type --tiers
+  ../.venv/bin/python bench_decoder.py ../runs/analysis/my_tag/keynet --rows ../runs/analysis/my_tag/rows
+  ../.venv/bin/python eval_report.py ../runs/analysis/shipped/rows/*.jsonl --vs ../runs/analysis/my_tag/rows/*.jsonl --by-type --tiers
   ```
   After a model or decoder change, refit the confidence tiers on the development rows with `calibrate.py` (TRAINING.md, Evaluation) and copy its coefficients into `decode.py` and `decode.ts`.
 - **Exporting ONNX for the browser:**

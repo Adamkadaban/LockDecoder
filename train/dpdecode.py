@@ -31,7 +31,7 @@ DP_PATTERN2 = (0.005, 0.005, 0.005)
 DP_BETA_PRIOR = 0.3   # soft penalty on the datum offset (err units per bh^2)
 DP_A_CENTER = 1.0  # set per photo by decode(a_center=...) from the measured tilt
 DP_GAMMA_CENTER = False  # True: prior on depth scale gamma = sx*a around 1 (tilt-consistent); False: on a around 1
-DP_A_PRIOR = 1.0  # soft penalty on (a - 1)^2: real worn keys exploit free anisotropy (BSides photo)
+DP_A_PRIOR = 1.0  # soft penalty on (a - 1)^2: real worn keys exploit free anisotropy
 DP_POLISH_PASSES = 0  # coordinate-descent passes of decode.refine_codes after the exact search (0: keep its codes)
 
 
