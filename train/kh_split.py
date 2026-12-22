@@ -1,4 +1,4 @@
-"""Keyharvest split assignment (data/keyharvest/manifest.jsonl), shared by pseudo_keyharvest.py and
+"""Split of the labelled evaluation photos (data/keyharvest/manifest.jsonl, not published), used by
 eval_report.py. Every record sharing a source (video, post or listing), key ID, stated key (type and
 bitting) or photo hash is in one split, so no source spans two splits."""
 import hashlib
@@ -38,5 +38,7 @@ def split_groups(rows):
 
 
 def load(path=MANIFEST):
-    """Manifest rows with their split."""
+    """Manifest rows with their split; none when the manifest is not on this machine."""
+    if not Path(path).exists():
+        return []
     return split_groups([json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()])

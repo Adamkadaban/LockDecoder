@@ -7,8 +7,8 @@ ROWS are per-photo row files (JSON lines from bench_decoder.py --rows or family_
 model's rows for one or more photo sets; --vs gives a second model's rows for the same photos.
 
 Photos from one source (a video, post or listing; one KeyNet key's two faces) are not independent,
-so every interval resamples whole sources (cluster bootstrap, 95% percentile intervals). Keyharvest
-rows (names in data/keyharvest/manifest.jsonl) are kept only for the splits in --kh-splits and when
+so every interval resamples whole sources (cluster bootstrap, 95% percentile intervals). Rows
+of the unpublished labelled photos (kh_split.MANIFEST) are kept only for the splits in --kh-splits and when
 their manifest `use` is not "exclude". The paired comparison counts photos only the second model
 reads exactly (b) and only the first reads exactly (c); its interval for (b - c) / n resamples
 sources with both models' outcomes together. Exact means the key type and every cut are right
@@ -62,7 +62,7 @@ def load(paths, smap, kh_splits):
                 continue
             r = json.loads(line)
             info = smap.get(r["name"])
-            if info and info[1] is not None:  # a Keyharvest record
+            if info and info[1] is not None:  # a labelled online photo
                 if info[2] == "exclude" or info[1] not in kh_splits:
                     continue
             r["cluster"] = cluster_of(r["name"], smap)

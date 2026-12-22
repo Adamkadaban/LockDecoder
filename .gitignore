@@ -19,29 +19,21 @@ runs/
 logs/
 *.log
 
-# Real web photos belong to their creators: only manifests, labels and the split are kept
-/data/keyharvest/images/
-data/real_web/**/*.jpg
-data/real_web/**/*.jpeg
-data/real_web/**/*.png
-data/real_web/**/*.webp
-data/real_web/dev_links/
-data/real_web2/**/*.jpg
-data/real_web2/**/*.jpeg
-data/real_web2/**/*.png
-data/real_web2/**/*.webp
-data/real_web2/**/_work/
-data/web_unlabelled/**/*.jpg
-data/web_unlabelled/**/*.png
+# Labelled real photos used for evaluation: the images belong to their creators and the labels are
+# other people's key codes, so neither is published
+data/keyharvest/
+data/real_web/
+data/real_web2/
+data/web_unlabelled/
+data/markings/
+data/photos/
+
+# Local notes and experiments
+/private/
 
 # Spec references that are not ours to redistribute (sources listed in data/specs_src/README.md)
 data/specs_src/*.pdf
 data/specs_src/*.html
-
-# Early prototype outputs
-spike/assets/
-spike/out/
-spike/ui/
 
 # Models are attached to GitHub releases (see README)
 *.pt

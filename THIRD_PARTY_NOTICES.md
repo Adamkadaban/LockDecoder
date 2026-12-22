@@ -18,10 +18,6 @@ licenses; the MIT license does not apply to them.
   is LockDecoder's.
 - **`data/keynet/meta.json`**: the bittings of the KeyNet keys (same source and license), with
   LockDecoder's split of the keys.
-- **Photo manifests** (`data/real_web`, `data/real_web2`, `data/keyharvest`, `data/web_unlabelled`):
-  links to and labels for photos published by others. The photos are not in the repository and
-  belong to their creators; some records quote a sentence of the linked post as evidence for the
-  label.
 
 ## Release assets and the web app
 
@@ -46,6 +42,6 @@ The web app serves this file and the license texts under `licenses/`.
   [Poly Haven](https://polyhaven.com), listed in `data/assets*/MANIFEST.txt`.
 - KeyNet v1.0.0 (CC BY 4.0, as above): its photos, and labels fitted to them, trained and evaluated
   the locator and reader of releases v1.0.0 to v1.2.0.
-- Photos found online (the manifests above) are used for evaluation only and are not redistributed.
-  The models of release v1.3.0 were fine-tuned on Keyharvest photos, which are not openly licensed;
-  that release is withdrawn and should not be used or redistributed.
+- Labelled photos found online are used for evaluation only and are not redistributed. The models of
+  release v1.3.0 were fine-tuned on some of them, which are not openly licensed; that release is
+  withdrawn and should not be used or redistributed.
