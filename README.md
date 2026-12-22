@@ -26,23 +26,23 @@ Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `v1.2.0` models (`locator v7` + `reader s3b`). Per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `v1.4.0` models (`locator v8` + `reader s4b`). Per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Auto | Type given |
 |---|---:|---:|---:|
 | KeyNet (real Schlage SC1, 512 px) | 368 | 99.2% | 99.2% |
-| Synthetic clear renders (17 types) | 1,686 | 98.3% | 99.5% |
-| Synthetic handheld renders (up to 15° tilt) | 1,689 | 96.5% | 98.9% |
-| Synthetic tilted renders (0–30° tilt) | 1,700 | 84.2% | 92.0% |
-| Synthetic hard renders (glare, touching keys, finishes) | 400 | 80.8% | 88.0% |
-| American Lock renders (5- and 6-pin) | 200 | 97.5% | 97.5% |
+| Synthetic clear renders (16 types) | 1,586 | 98.4% | 99.5% |
+| Synthetic handheld renders (up to 15° tilt) | 1,589 | 96.9% | 98.9% |
+| Synthetic tilted renders (0–30° tilt) | 1,593 | 84.6% | 92.2% |
+| Synthetic hard renders (glare, touching keys, finishes) | 400 | 82.5% | 91.5% |
+| American Lock renders (5- and 6-pin) | 198 | 98.0% | 98.0% |
 
-Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Casual photos are much harder than these sets: on 234 labelled photos found online, 30% were read exactly automatically and 38% with the key type picked. Real-photo coverage outside Schlage SC1 is still limited.
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Casual photos are much harder than these sets: on 234 labelled photos found online, 36% were read exactly automatically and 43% with the key type picked (33% and 41% on the 70 of them kept out of development). Real-photo coverage outside Schlage SC1 is still limited.
 
 ## Run locally
 
 ```bash
-gh release download v1.2.0 --pattern '*.onnx' --dir web/public/models
+gh release download v1.4.0 --pattern '*.onnx' --dir web/public/models
 cd web
 npm install
 npm run dev

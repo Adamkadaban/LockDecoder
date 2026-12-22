@@ -75,7 +75,7 @@
   const loadPct = $derived(Math.round(((loadProgress.locator + loadProgress.reader) / 2) * 100));
   const fam = $derived(chosen ? familyById(chosen.family) : undefined);
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
-  const RATES = { photos: 234, auto: 30, given: 38, high: 67, medium: 45, low: 8 };
+  const RATES = { photos: 234, auto: 36, given: 43, high: 65, medium: 29, low: 8 };
 
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],

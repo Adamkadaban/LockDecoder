@@ -41,7 +41,10 @@ The web app serves this file and the license texts under `licenses/`.
 - Renders: Blender scenes lit and textured with CC0 HDRIs and textures from
   [Poly Haven](https://polyhaven.com), listed in `data/assets*/MANIFEST.txt`.
 - KeyNet v1.0.0 (CC BY 4.0, as above): its photos, and labels fitted to them, trained and evaluated
-  the locator and reader of releases v1.0.0 to v1.2.0.
+  the locator and reader of every release.
+- 62 openly licensed photos (CC0, public domain, CC BY and CC BY-SA) from Wikimedia Commons, Openverse
+  and Open Images helped train the locator of release v1.4.0. They are credited in
+  [training-photo-credits.md](licenses/training-photo-credits.md) and are not redistributed.
 - Labelled photos found online are used for evaluation only and are not redistributed. The models of
   release v1.3.0 were fine-tuned on some of them, which are not openly licensed; that release is
   withdrawn and should not be used or redistributed.

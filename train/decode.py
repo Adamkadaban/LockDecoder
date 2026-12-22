@@ -823,11 +823,11 @@ def conf_vector(err, mm, gap, ppb):
 # Logistic model of "the top reading is exact" over conf_vector (intercept first) and its tier
 # thresholds, fitted by train/calibrate.py on the real development photos and KeyNet. The thresholds
 # are set on real photos: at or above CONF_HIGH, readings were exact about two times in three
-# (KeyNet: 99.5%); from CONF_MEDIUM, about half the time; below it, about one time in ten.
+# (KeyNet: 99.2%); from CONF_MEDIUM, about three times in ten; below it, about one time in ten.
 # Mirrored in web/src/lib/decode.ts.
-CONF_BETA = (-8.1213, -2.8126, 0.4195, 0.4355, 0.2617)
-CONF_HIGH = 0.5722
-CONF_MEDIUM = 0.3018
+CONF_BETA = (-5.009, -2.4268, 0.6735, 0.3381, 0.3606)
+CONF_HIGH = 0.4504
+CONF_MEDIUM = 0.2104
 
 
 def conf_prob(results, px_per_bh=None):

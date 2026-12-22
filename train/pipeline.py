@@ -16,8 +16,8 @@ from train_locator import decode_heatmaps  # noqa
 
 ROOT = Path(__file__).resolve().parent.parent
 # The shipped pair (docs/TRAINING.md); override with LD_LOCATOR / LD_READER.
-DEFAULT_LOCATOR = os.environ.get("LD_LOCATOR", str(ROOT / "runs/locator_v7/last.pt"))
-DEFAULT_READER = os.environ.get("LD_READER", str(ROOT / "runs/reader_s3b/last.pt"))
+DEFAULT_LOCATOR = os.environ.get("LD_LOCATOR", str(ROOT / "runs/locator_v8/last.pt"))
+DEFAULT_READER = os.environ.get("LD_READER", str(ROOT / "runs/reader_s4b/last.pt"))
 # Crop sampling scales (source px per crop px) for the final read. A single 0.55 (about 99 source px
 # per blade height) reads sharp real photos more reliably than full resolution, and matched or beat it
 # on renders; several values re-enable the old test-time multi-scale choice.

@@ -60,6 +60,9 @@ Training sets (all with the training asset pool):
 | `v5_american` | 1,500 | American Lock heads (blade .300 in): `AMERICAN=0.85 HANDHELD=1 TILT_MAX=20 LENS=22,30 PLATED=0.25 FAMILY_CYCLE=1 FAMILIES=AM5,AM5,AM` from 11000000 (900 scenes) and `AMERICAN=0.85 RENDER_PRESET=clear PLATED=0.25 FAMILY_CYCLE=1 FAMILIES=AM5,AM5,AM` from 11100000 (600) (used by locator v6c) |
 | `loc_pseudo` | 267 | real KeyNet locator labels: `pseudo_locator.py` (run with locator v5 and reader s1) keeps the fine-tune split photos (`test`, never `val`) that the shipped pipeline decodes exactly with the type given, and writes the landmarks it used |
 | `v6_wild` | 29,499 | real-photo conditions, 2 views per scene, `EXTRA_ASSETS=1 TWEEZERS=0.2 TOUCH_KEYS=0.25 BG_EXTRA=0.3 FINISH=0.2 PLATED=0.15 AMERICAN=0.85` with six recipes: `HANDHELD=1 TILT_MAX=30 LENS=22,30 TILT_AXIS=long FINGER_BACK=0.35` from 13000000 and 13500000, `HANDHELD=1 TILT_MAX=30 LENS=22,30 FINGER_BACK=0.35` from 13100000, `HANDHELD=1 TILT_MAX=20 FINGER_BACK=0.35` from 13200000, the default preset from 13300000 and `RENDER_PRESET=clear SPAN_MIN=0.3 TILT_MAX=15` from 13400000 (used by locator v7 and reader s3b) |
+| `v9_am` | 1,461 | corrected shapes, American Lock: `WIDE=1 REAL_SHAPE=0.9 SAMPLES=8 AMERICAN=1 FAMILY_CYCLE=1 FAMILIES=AM5,AM5,AM`, 2 views per scene, from 20000000 (the first scenes use the default samples) |
+| `v9_all` | 4,868 | corrected shapes, every type: `WIDE=1 REAL_SHAPE=0.9 SAMPLES=8`, 2 views per scene, from 20100000, 20300000 and 20500000; it grew while the locator and reader trained |
+| `open_loc` | 62 | openly licensed photos (`licenses/training-photo-credits.md`) with the four landmarks marked by hand or checked by eye, in the label format of `pseudo_locator.py` |
 
 Development sets (training assets, never trained on): `dev18` (720, 40 per type), `dev_clear` (400), `dev_hand` (430), `dev_tilt` (540, long-axis tilt 0 to 35 degrees) `clear_v1` (245, the first clear benchmark), and `dev_american` (200, seed 11500000) and `dev_american300` (200, seed 11600000, after the American blade height changed to .300 in), both `AMERICAN=0.85 HANDHELD=1 FAMILY_CYCLE=1 FAMILIES=AM,AM5` with the held-out assets. `dev_wide` (600, seed 16000000, 31 or 32 per type) is `WIDE=1 FAMILY_CYCLE=1` with the held-out assets. `dev_wild` (400, seed 14000000, 21 or 22 per type) has the real-photo conditions turned up, with the held-out assets: `ASSET_DIR=data/assets_test TWEEZERS=0.35 TOUCH_KEYS=0.4 BG_EXTRA=0.4 FINISH=0.3 FINGER_BACK=0.35 HANDHELD=1 TILT_MAX=20 LENS=22,30 FAMILY_CYCLE=1`.
 
@@ -98,7 +101,7 @@ Steps, learning rates and data for v1 to v4 are reconstructed from the training 
 | **locator v4** | v3 | v1, v2_hand, v2_hand3, v2_hand4, `--crop-p 0.25` | 6,000, 1.5e-4 | previous shipped |
 | **locator v5** | v4 | v1, v2_hand, v2_hand3, v2_hand4, v3_plated, `--crop-p 0.25` (+ `occlude_bow`, scale 0.5–1.25) | 6,000, 1.2e-4 | previous shipped; 33/34 located on held-out `real_web` test with zoomed locate |
 | **locator v6c** | v5 | v1, v2_hand, v2_hand3, v2_hand4, v3_plated, v5_american + `loc_pseudo` listed 6 times, `--crop-p 0.25` | 3,000, 6e-5 | previous shipped; KeyNet 98.6%, `dev_american300` 97.0% given, web photos 26 of 56 given (from 24) |
-| **locator v7** | v6c | as v6c + v6_wild, `loc_pseudo` listed 12 times, `--degrade 0.3` | 6,000, 6e-5 | **shipped** (v1.2.0); KeyNet 98.6% with reader s1, `dev_wild` 83.3% given (from 76.0%) |
+| **locator v7** | v6c | as v6c + v6_wild, `loc_pseudo` listed 12 times, `--degrade 0.3` | 6,000, 6e-5 | previous shipped (v1.2.0); KeyNet 98.6% with reader s1, `dev_wild` 83.3% given (from 76.0%) |
 | reader v2 | ImageNet | v1 (9,185 growing to 13,984) | scheduled for 60,000 at 4e-4, stopped at 21,500; checkpoint at 20,000 | synthetic only |
 | reader v3 | v2 | v1 + KeyNet pseudo-labels `pseudo_r1` (made with locator v2 and reader v2) | 12,000, 1.5e-4 | |
 | reader v4 | v3 | v1 + KeyNet pseudo-labels `pseudo` (made with reader v3) | 12,000, 1.2e-4 | shipped until November 29 |
@@ -106,7 +109,10 @@ Steps, learning rates and data for v1 to v4 are reconstructed from the training 
 | **reader v8** | v5 | v1, v2_hand, v2_hand3, v3_plated + `pseudo_v2` (`--real-frac 0.35`, tip-background supervision + tip-band loss weight) | 7,000, 1.0e-4 | fixes tip overrun; KeyNet 96.5% auto / 96.5% given with locator v5 |
 | reader v9 | v8 | + `v4_hard` (`--real-frac 0.35`) | 5,000, 6.0e-5 | previous shipped; KeyNet 96.7% auto / 96.7% given, `real_web` test 29.4% given (`KW1` 62.5%), `devtilt` 94.8% given |
 | **reader s1** | ImageNet-12k ConvNeXt-Nano, decoder `--width 0.5` | as v9, `--ortho`, `--teacher` reader v9 | 20,000, 4e-4 | previous shipped; half the size, 2.3x faster on CPU; KeyNet 98.4%, `real_web` test 26.5% given, `devtilt` 94.8% given |
-| **reader s3b** | s1 | as s1 + v5_american, v6_wild, `--distill 1.0 --degrade 0.25` | 8,000, 8e-5 | **shipped** (v1.2.0); with locator v7: KeyNet 99.2%, web photos 32 of 56 given (from 26), `dev_wild` 88.0% given |
+| **reader s3b** | s1 | as s1 + v5_american, v6_wild, `--distill 1.0 --degrade 0.25` | 8,000, 8e-5 | previous shipped (v1.2.0); with locator v7: KeyNet 99.2%, web photos 32 of 56 given (from 26), `dev_wild` 88.0% given |
+| **locator v8** | v7 | v1, v2_hand3, v3_plated, v6_wild, `v9_am` listed 10 times, `v9_all` 14, `loc_pseudo` 12, `open_loc` 40, `--crop-p 0.25 --degrade 0.3 --bs 14` | 12,000, 1e-4 | **shipped** (v1.4.0); right shoulder on 20 of 44 real photos v7 failed on (v7: 2) |
+| reader s4 | s3b | v2_hand3, v3_plated, v6_wild, `v9_am` listed 7 times, `v9_all` 16, `--teacher` s3b `--distill 0.3 --degrade 0.3 --real-frac 0.3` | 14,000, 1e-4 | with locator v8: online development photos 32.3% auto / 42.1% given, KeyNet 98.6% |
+| **reader s4b** | 70% s3b + 30% s4 (`blend.py`) | | | **shipped** (v1.4.0); with locator v8 and the longer Kwikset blade: online development photos 37.2% / 43.3% (from 30.5% / 37.2%), test photos 32.9% / 41.4% (from 30.0% / 40.0%), KeyNet 99.2%, `dev_wild` 82.5% / 91.5% |
 
 Rebuilding the shipped pair from scratch (paths relative to `train/`):
 
@@ -127,7 +133,7 @@ cd train
 ../.venv/bin/python export_onnx.py --locator ../runs/locator_v4/last.pt --reader ../runs/reader_v5/last.pt --fp16   # into web/public/models
 ```
 
-The shipped locator is locator v5 fine-tuned with American Lock renders and real KeyNet landmarks (v6c), then with real-photo conditions (v7); the shipped reader is a distilled student of reader v9 (s1), fine-tuned the same way (s3b):
+The shipped locator is locator v5 fine-tuned with American Lock renders and real KeyNet landmarks (v6c), then with real-photo conditions (v7); the shipped reader is a distilled student of reader v9 (s1), fine-tuned the same way (s3b). Both were then fine-tuned on renders with corrected key shapes (v8, s4), and the reader was blended with the one it started from (s4b):
 
 ```
 D=../data/synth/v1,../data/synth/v2_hand,../data/synth/v2_hand3,../data/synth/v3_plated,../data/synth/v4_hard
@@ -145,7 +151,15 @@ S=../data/synth; PP=$P,$P,$P,$P,$P,$P,$P,$P,$P,$P,$P,$P
 ../.venv/bin/python train_reader.py --two-face --ortho --encoder convnext_nano.in12k --width 0.5 --init ../runs/reader_s1/last.pt \
     --teacher ../runs/reader_v9/last.pt --distill 1.0 --data $S/v1,$S/v2_hand,$S/v2_hand3,$S/v3_plated,$S/v4_hard,$S/v5_american,$S/v6_wild \
     --real ../data/keynet/pseudo_v2 --real-frac 0.35 --degrade 0.25 --steps 8000 --lr 8e-5 --out ../runs/reader_s3b
-../.venv/bin/python export_onnx.py --locator ../runs/locator_v7/last.pt --reader ../runs/reader_s3b/last.pt --fp16
+N=$S/v9_am; A=$S/v9_all; O=../data/open_loc; rep() { for i in $(seq $1); do printf ",$2"; done; }
+../.venv/bin/python train_locator.py --init ../runs/locator_v7/last.pt \
+    --data $S/v1,$S/v2_hand3,$S/v3_plated,$S/v6_wild$(rep 10 $N)$(rep 14 $A)$(rep 12 $P)$(rep 40 $O) \
+    --crop-p 0.25 --degrade 0.3 --steps 12000 --lr 1e-4 --bs 14 --out ../runs/locator_v8
+../.venv/bin/python train_reader.py --two-face --ortho --encoder convnext_nano.in12k --width 0.5 --init ../runs/reader_s3b/last.pt \
+    --teacher ../runs/reader_s3b/last.pt --distill 0.3 --data $S/v2_hand3,$S/v3_plated,$S/v6_wild$(rep 7 $N)$(rep 16 $A) \
+    --real ../data/keynet/pseudo_v2 --real-frac 0.3 --degrade 0.3 --steps 14000 --lr 1e-4 --bs 12 --out ../runs/reader_s4
+../.venv/bin/python blend.py ../runs/reader_s3b/last.pt ../runs/reader_s4/last.pt 0.3 ../runs/reader_s4b
+../.venv/bin/python export_onnx.py --locator ../runs/locator_v8/last.pt --reader ../runs/reader_s4b/last.pt --fp16
 ```
 
 Pseudo-labels (`train/pseudo_keynet.py`): for each fine-tuning photo the pipeline traces the edge, the exact spec outline of the known bitting is fitted to it, and only fits that pass a residual gate become labels. Pixels far from the fitted outline get zero weight.
