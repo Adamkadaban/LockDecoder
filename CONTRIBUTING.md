@@ -83,7 +83,7 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
   cd train
   ../.venv/bin/python export_onnx.py --locator ../runs/locator_v7/last.pt --reader ../runs/reader_s3b/last.pt --fp16
   ```
-  `--fp16` stores weights in fp16 while keeping fp32 arithmetic (full fp16 arithmetic on WebGPU drifts enough to flip borderline cuts).
+  `--fp16` stores weights in fp16 while keeping fp32 arithmetic (full fp16 arithmetic on WebGPU drifts enough to flip borderline cuts). `--int8` halves the download again: weights are stored as int8 with one scale per output channel and expanded to fp32 when the model loads.
 
 ---
 

@@ -27,7 +27,7 @@ Camera capture and WebGPU need a secure context, so a phone must reach the app o
 ## Things that had to be right
 
 - **Decoder parity.** `scripts/parity.ts` decodes edges exported by `train/export_parity.py` and must match Python on the automatic decode, the type-given decode and the confidence tier.
-- **fp16 storage, fp32 arithmetic.** `export_onnx.py --fp16` stores weights in fp16 and casts them back in the graph. Full fp16 inference on WebGPU drifted enough to flip borderline cuts.
+- **fp16 storage, fp32 arithmetic.** `export_onnx.py --fp16` stores weights in fp16 and casts them back in the graph. Full fp16 inference on WebGPU drifted enough to flip borderline cuts. `--int8` stores them in half the space again, also with fp32 arithmetic.
 - **One ONNX Runtime WASM build.** `vite.config.ts` resolves `onnxruntime-web-use-extern-wasm` so the runtime loads `public/ort/` instead of bundling a second copy, and keeps Vite's default client conditions so Svelte's browser build is used (an earlier config picked its server build).
 - **One ONNX Runtime call at a time.** A session create or run that starts before the previous one returns corrupts the runtime's WASM stack: on WebGPU the run fails or the worker dies with "memory access out of bounds". The stamped-code reader loads and warms up after the decoder is ready, while a photo may already be reading, so `src/lib/ortQueue.ts` queues every create and run. A read that still fails on the GPU is read again on the CPU (`client.ts`), which the rest of the visit then uses.
 - **Workers** use ES module format; models are fetched with progress, then cached by the browser.
