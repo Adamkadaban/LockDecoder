@@ -34,6 +34,8 @@ const DP_PATTERN_ITERS = 12;
 /** Fit every n-th crop column (dpdecode.py DP_COL_STRIDE). */
 const DP_COL_STRIDE = 2;
 const DP_BETA_PRIOR = 0.3;
+/** Fit penalty per depth step beyond the maker's adjacent-cut limit (dpdecode.py DP_OVER). */
+const DP_OVER = 0.003;
 let DP_A_PRIOR = 1.0;
 // Expected depth-to-spacing scale ratio: cos of the measured long-axis tilt (1 without a measurement).
 // The datum grid DP_A is relative to it and the horizontal scale grid is divided by it.
@@ -50,7 +52,7 @@ export interface DpFit { err: number; idx: number[]; a: number; beta: number }
 // The Viterbi pass in WebAssembly with SIMD (wasm/dpcore.c): same arithmetic as the JavaScript below,
 // several times faster. Instantiated on first use, in a worker or Node; null where unavailable.
 interface Core {
-  run: (n: number, P: number, D: number, G: number, macs: number, hf: number, slope: number) => number;
+  run: (n: number, P: number, D: number, G: number, macs: number, hf: number, slope: number, over: number) => number;
   mem: WebAssembly.Memory; ptr: Record<string, number>; outG: () => number;
 }
 let core: Core | null | undefined;
@@ -95,7 +97,7 @@ function wasmFit(c: Core, n: number, P: number, D: number, G: number, xst: numbe
   v.f.roots.set(f.roots);
   v.i.sIdx.set(sIdx);
   v.i.codes.set(f.codes);
-  const err = c.run(n, P, D, G, f.macs, f.flat / 2, f.slope);
+  const err = c.run(n, P, D, G, f.macs, f.flat / 2, f.slope, DP_OVER);
   if (!Number.isFinite(err)) return null;
   const w = coreViews(c);  // fresh views: the call may have grown the memory
   const idx = new Array<number>(P);
@@ -268,9 +270,9 @@ function jsFit(n: number, P: number, sIdx: Int32Array, xst: number[], f: Family,
       const pbBase = offPB + (g * D + b) * stride;
       const tailB = VA[pbBase + m];
       for (let a = 0; a < D; a++) {
-        if (Math.abs(codes[a] - codes[b]) > macs) continue;
+        const ex = Math.abs(codes[a] - codes[b]) - macs;
         const t = cross[a * D + b];
-        const e = cost[g * D + a] + VA[offPA + (g * D + a) * stride + t] + (tailB - VA[pbBase + t]);
+        const e = cost[g * D + a] + VA[offPA + (g * D + a) * stride + t] + (tailB - VA[pbBase + t]) + (ex > 0 ? DP_OVER * n * ex : 0);
         if (e < best) { best = e; arg = a; }
       }
       next[g * D + b] = best + unary[(g * P + j + 1) * D + b];

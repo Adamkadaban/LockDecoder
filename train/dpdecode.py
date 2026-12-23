@@ -54,7 +54,7 @@ except ImportError:  # pragma: no cover
 
 
 @njit(cache=True)
-def _dp_core(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx, A, B, T, pen, wcol, mcap, mcap_max):
+def _dp_core(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx, A, B, T, pen, over, wcol, mcap, mcap_max):
     """Exact Viterbi over codes. Columns are sorted by x; s_idx[j] is the first column at or after
     station j. In the segment between stations j and j+1 the left cut's capped V-profile is
     non-decreasing and the right cut's non-increasing, so the ideal edge follows the left cut up to
@@ -135,10 +135,13 @@ def _dp_core(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx, A
             for b in range(D):
                 best, arg = INF, 0
                 for a in range(D):
-                    if abs(codes[a] - codes[b]) > macs:
+                    ex = abs(codes[a] - codes[b]) - macs
+                    if ex > 0 and over < 0:
                         continue
                     t = cross[a, b]
                     e = cost[g, a] + PA[g, a, t] + (PB[g, b, m] - PB[g, b, t])
+                    if ex > 0:
+                        e += over * n * ex
                     if e < best:
                         best, arg = e, a
                 new[g, b] = best + unary[g, j + 1, b]
@@ -175,12 +178,16 @@ def _load_native():
                             "-fno-math-errno", "-fno-trapping-math", "-shared", "-fPIC", str(src), "-o", tmp, "-lm"],
                            check=True, capture_output=True)
             os.replace(tmp, lib)
-        fn = ctypes.CDLL(str(lib)).dp_core
+        so = ctypes.CDLL(str(lib))
+        fn = so.dp_core
     except (OSError, subprocess.CalledProcessError):
         return None
     i, d, p = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
-    fn.argtypes = [i, i, i, i, p, p, p, p, p, p, p, i, d, d, d, p, p, p, p, p]
+    fn.argtypes = [i, i, i, i, p, p, p, p, p, p, p, i, d, d, d, p, p, p, p, d, p]
     fn.restype = d
+    fn.batch = so.dp_batch
+    fn.batch.argtypes = [i, p, p, p, i, p, p, d, d, i, i, d, d, i, p, p, i, d, d, d, d, i, d, i, i, p, p, p, p, d, p, p]
+    fn.batch.restype = None
     return fn
 
 
@@ -192,10 +199,12 @@ def _dp_native(hc, xt, persp, s_idx, xt_st, roots, codes, macs, flat, slope, sx,
     out = np.empty(P + 1, np.int64)
     a = [np.ascontiguousarray(v) for v in (hc, xt, persp, s_idx, xt_st, roots, codes, A, B, T, pen)]
     q = [v.ctypes.data for v in a]
-    e = _native(len(hc), P, len(roots), len(A), *q[:7], macs, flat, slope, sx, *q[7:], out.ctypes.data)
+    e = _native(len(hc), P, len(roots), len(A), *q[:7], macs, flat, slope, sx, *q[7:], DP_OVER, out.ctypes.data)
     return e, out[:P], int(out[P])
 
 
+DP_OVER = 0.003  # fit penalty per depth step beyond the maker's adjacent-cut limit (MACS), which some real keys
+# break; negative: never read such codes
 DP_W_ROOT = 0.0   # extra weight on columns over a cut's root flat (wear rounds peaks and flanks, not roots)
 DP_W_PEAK = 1.0   # weight of columns far from every root (peaks between cuts)
 
@@ -239,8 +248,29 @@ def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,), coarse=False):
     if _native is not None and D.MCAP <= 0 and DP_W_ROOT == 0.0 and DP_W_PEAK == 1.0:
         e, idx, g = _dp_native(*args)
     else:
-        e, idx, g = _dp_core(*args, _weights(f, xt, np.asarray(xs_true, np.float64)), float(D.MCAP), bool(D.MCAP_MAX))
+        e, idx, g = _dp_core(*args, DP_OVER, _weights(f, xt, np.asarray(xs_true, np.float64)), float(D.MCAP), bool(D.MCAP_MAX))
     return float(e), idx, float(A[g]), float(B[g])
+
+
+def dp_fits(f, h, xtip, al, a=(1.0,), beta=(0.0,), coarse=False):
+    """dp_fit at each alignment (sx, dx, k) of al; the native core takes them in one call."""
+    if (_native is None or D.MCAP > 0 or DP_W_ROOT != 0.0 or DP_W_PEAK != 1.0 or DP_GAMMA_CENTER):
+        return [dp_fit(f, h, xtip, *p, a, beta, coarse=coarse) for p in al]
+    A, B, T = np.meshgrid(np.asarray(a, float) * DP_A_CENTER, np.asarray(beta, float),
+                          np.asarray(D.TOPS if DP_TOPS_COARSE or not coarse else (1.0,), float), indexing="ij")
+    A, B, T = A.ravel().copy(), B.ravel().copy(), T.ravel().copy()
+    pen = D.TOP_PRIOR * (T - 1.0) ** 2 + DP_BETA_PRIOR * B ** 2 + DP_A_PRIOR * (A - DP_A_CENTER) ** 2
+    p = np.array(al, float).reshape(-1, 3).T.copy()
+    ramp = float(D._xramp)
+    mode = 0 if np.isnan(ramp) else 1 if D.RAMP_WINDOW and f.stop == "shoulder" else 2 if D.RAMP_CLIP else 0
+    err, out = np.empty(p.shape[1]), np.zeros((p.shape[1], f.pins + 1), np.int64)
+    v = [np.ascontiguousarray(x, np.float64) for x in (XS, h, f.roots)] + [np.ascontiguousarray(f.codes, np.int64)]
+    q = [x.ctypes.data for x in v]
+    _native.batch(p.shape[1], p[0].ctypes.data, p[1].ctypes.data, p[2].ctypes.data, len(XS), q[0], q[1], float(xtip),
+                  float(D._xsh), f.stop == "tip", f.pins, float(f.first), float(f.spacing), len(f.roots), q[2], q[3], int(f.macs),
+                  float(f.flat), float(f.slope), float(D.HI_FLAT), float(D.HI_PAD), mode, ramp, DP_COL_STRIDE, len(A),
+                  A.ctypes.data, B.ctypes.data, T.ctypes.data, pen.ctypes.data, DP_OVER, err.ctypes.data, out.ctypes.data)
+    return [None if e != e else (e, o[:-1], float(A[o[-1]]), float(B[o[-1]])) for e, o in zip(err.tolist(), out)]
 
 
 def deshear(h, s):
@@ -260,14 +290,12 @@ def dp_coarse(f, h, xtip, xsh):
     """Coarse alignment grid only: sorted candidate list (err, sx, dx, k, a, beta, idx, shear)."""
     def grid(lo, hi, st):
         return np.arange(lo, hi + st / 2, st)
-    cands = []
     dxg = DP_DX_FAM.get(f.id, DP_DX)
-    for k in grid(*(DP_K_TIP if f.stop == "tip" else DP_K)):
-        for sx in grid(DP_SX[0] / DP_A_CENTER, DP_SX[1] / DP_A_CENTER, DP_SX[2]):
-            for dx in grid(xsh + dxg[0], xsh + dxg[1], dxg[2]):
-                r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)), coarse=True)
-                if r is not None:
-                    cands.append((r[0], sx, dx, k, r[2], r[3], r[1], 0.0))
+    al = [(sx, dx, k) for k in grid(*(DP_K_TIP if f.stop == "tip" else DP_K)).tolist()
+          for sx in grid(DP_SX[0] / DP_A_CENTER, DP_SX[1] / DP_A_CENTER, DP_SX[2]).tolist()
+          for dx in grid(xsh + dxg[0], xsh + dxg[1], dxg[2]).tolist()]
+    fits = dp_fits(f, h, xtip, al, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)), coarse=True)
+    cands = [(r[0], *p, r[2], r[3], r[1], 0.0) for p, r in zip(al, fits) if r is not None]
     cands.sort(key=lambda c: c[0])
     return cands
 
@@ -317,16 +345,13 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
         st = list(step)
         for _ in range(iters):
             nb = cur
-            for dk in (-st[2], 0.0, st[2]):
-                for dsx in (-st[0], 0.0, st[0]):
-                    for ddx in (-st[1], 0.0, st[1]):
-                        if dk == dsx == ddx == 0.0:
-                            continue
-                        r = dp_fit(f, h, xtip, cur[1] + dsx, cur[2] + ddx, cur[3] + dk, *ab)
-                        if r is not None and ab is not DP_COARSE_AB:
-                            note(r)
-                        if r is not None and r[0] < nb[0] - 1e-9:
-                            nb = (r[0], cur[1] + dsx, cur[2] + ddx, cur[3] + dk, r[2], r[3], r[1], sh)
+            al = [(cur[1] + dsx, cur[2] + ddx, cur[3] + dk) for dk in (-st[2], 0.0, st[2]) for dsx in (-st[0], 0.0, st[0])
+                  for ddx in (-st[1], 0.0, st[1]) if not dk == dsx == ddx == 0.0]
+            for p, r in zip(al, dp_fits(f, h, xtip, al, *ab)):
+                if r is not None and ab is not DP_COARSE_AB:
+                    note(r)
+                if r is not None and r[0] < nb[0] - 1e-9:
+                    nb = (r[0], *p, r[2], r[3], r[1], sh)
             if nb is cur:
                 if st[0] <= step[0] / 4:
                     break

@@ -58,7 +58,7 @@ static inline double vprof(int i, int c, int col, double hf, double slope) {
 
 // Returns the best error (inf if the inputs do not fit); outIdx holds the code indices and outG the
 // datum index. The datum count is padded to even; padding lanes are never selected.
-double dp_core(int n, int P, int D, int G, int macs, double hf, double slope) {
+double dp_core(int n, int P, int D, int G, int macs, double hf, double slope, double over) {
   if (n > MAXC || P > MAXP || D > MAXD || G > MAXG - 1 || P < 2) return __builtin_inf();
   int G2 = (G + 1) & ~1;
   for (int g = G; g < G2; g++) { GA[g] = 0.0; GB[g] = 0.0; GT[g] = 1.0; pen[g] = 0.0; }
@@ -147,11 +147,12 @@ double dp_core(int n, int P, int D, int G, int macs, double hf, double slope) {
         v128_t tb = wasm_v128_load(tailB + g);
         for (int a = 0; a < D; a++) {
           int dc = codes[a] - codes[b];
-          if ((dc < 0 ? -dc : dc) > macs) continue;
+          int ex = (dc < 0 ? -dc : dc) - macs;
           int t = cross[a * D + b];
           v128_t e = wasm_f64x2_add(
             wasm_f64x2_add(wasm_v128_load(cost + a * G2 + g), wasm_v128_load(PA + ((uintptr_t)a * stride + t) * G2 + g)),
             wasm_f64x2_sub(tb, wasm_v128_load(PB + ((uintptr_t)b * stride + t) * G2 + g)));
+          if (ex > 0) e = wasm_f64x2_add(e, wasm_f64x2_splat(over * n * ex));
           v128_t lt = wasm_f64x2_lt(e, best);
           best = wasm_v128_bitselect(e, best, lt);
           arg = wasm_v128_bitselect(wasm_i64x2_splat(a), arg, lt);
