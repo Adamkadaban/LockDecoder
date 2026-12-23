@@ -742,9 +742,9 @@ export function shoulderCropX(d: Decode): number {
 export type Tier = 'high' | 'medium' | 'low';
 
 // Logistic confidence model and tier thresholds fitted by train/calibrate.py; mirrors decode.py.
-const CONF_BETA = [-5.009, -2.4268, 0.6735, 0.3381, 0.3606];
-const CONF_HIGH = 0.4504;
-const CONF_MEDIUM = 0.2104;
+const CONF_BETA = [-6.1297, -2.2816, 0.5032, 0.2232, -0.0448];
+const CONF_HIGH = 0.502;
+const CONF_MEDIUM = 0.2812;
 
 /** Features of the confidence model; mirrors conf_vector() in train/decode.py. */
 export function confVector(err: number, mm: number, gap: number, ppb?: number): number[] {

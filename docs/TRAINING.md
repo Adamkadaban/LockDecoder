@@ -61,7 +61,9 @@ Training sets (all with the training asset pool):
 | `loc_pseudo` | 267 | real KeyNet locator labels: `pseudo_locator.py` (run with locator v5 and reader s1) keeps the fine-tune split photos (`test`, never `val`) that the shipped pipeline decodes exactly with the type given, and writes the landmarks it used |
 | `v6_wild` | 29,499 | real-photo conditions, 2 views per scene, `EXTRA_ASSETS=1 TWEEZERS=0.2 TOUCH_KEYS=0.25 BG_EXTRA=0.3 FINISH=0.2 PLATED=0.15 AMERICAN=0.85` with six recipes: `HANDHELD=1 TILT_MAX=30 LENS=22,30 TILT_AXIS=long FINGER_BACK=0.35` from 13000000 and 13500000, `HANDHELD=1 TILT_MAX=30 LENS=22,30 FINGER_BACK=0.35` from 13100000, `HANDHELD=1 TILT_MAX=20 FINGER_BACK=0.35` from 13200000, the default preset from 13300000 and `RENDER_PRESET=clear SPAN_MIN=0.3 TILT_MAX=15` from 13400000 (used by locator v7 and reader s3b) |
 | `v9_am` | 1,461 | corrected shapes, American Lock: `WIDE=1 REAL_SHAPE=0.9 SAMPLES=8 AMERICAN=1 FAMILY_CYCLE=1 FAMILIES=AM5,AM5,AM`, 2 views per scene, from 20000000 (the first scenes use the default samples) |
-| `v9_all` | 4,868 | corrected shapes, every type: `WIDE=1 REAL_SHAPE=0.9 SAMPLES=8`, 2 views per scene, from 20100000, 20300000 and 20500000; it grew while the locator and reader trained |
+| `v9_all` | 7,313 | corrected shapes, every type: `WIDE=1 REAL_SHAPE=0.9 SAMPLES=8`, 2 views per scene, from 20100000, 20300000 and 20500000; it grew while locator v8 and reader s4 trained (4,868 at the end) and was complete for reader s5 |
+| `v10_am` | 1,128 | as `v9_am` with modelled fingers: `WIDE=1 REAL_SHAPE=0.95 SAMPLES=8 FINISH=0.1 COLOR_WEIGHT=2 AMERICAN=1 FAMILY_CYCLE=1 FAMILIES=AM5,AM5,AM`, 2 views per scene, from 24000000 (reader s5) |
+| `v10_all` | 9,472 | as `v9_all` with modelled fingers: `WIDE=1 REAL_SHAPE=0.95 SAMPLES=8 FINISH=0.1 COLOR_WEIGHT=2` (`COLOR_WEIGHT`: how often keys are painted, 6 by default), 2 views per scene, from 24100000 and 24200000 (reader s5) |
 | `open_loc` | 62 | openly licensed photos (`licenses/training-photo-credits.md`) with the four landmarks marked by hand or checked by eye, in the label format of `pseudo_locator.py` |
 
 Development sets (training assets, never trained on): `dev18` (720, 40 per type), `dev_clear` (400), `dev_hand` (430), `dev_tilt` (540, long-axis tilt 0 to 35 degrees) `clear_v1` (245, the first clear benchmark), and `dev_american` (200, seed 11500000) and `dev_american300` (200, seed 11600000, after the American blade height changed to .300 in), both `AMERICAN=0.85 HANDHELD=1 FAMILY_CYCLE=1 FAMILIES=AM,AM5` with the held-out assets. `dev_wide` (600, seed 16000000, 31 or 32 per type) is `WIDE=1 FAMILY_CYCLE=1` with the held-out assets. `dev_wild` (400, seed 14000000, 21 or 22 per type) has the real-photo conditions turned up, with the held-out assets: `ASSET_DIR=data/assets_test TWEEZERS=0.35 TOUCH_KEYS=0.4 BG_EXTRA=0.4 FINISH=0.3 FINGER_BACK=0.35 HANDHELD=1 TILT_MAX=20 LENS=22,30 FAMILY_CYCLE=1`.
@@ -112,7 +114,8 @@ Steps, learning rates and data for v1 to v4 are reconstructed from the training 
 | **reader s3b** | s1 | as s1 + v5_american, v6_wild, `--distill 1.0 --degrade 0.25` | 8,000, 8e-5 | previous shipped (v1.2.0); with locator v7: KeyNet 99.2%, web photos 32 of 56 given (from 26), `dev_wild` 88.0% given |
 | **locator v8** | v7 | v1, v2_hand3, v3_plated, v6_wild, `v9_am` listed 10 times, `v9_all` 14, `loc_pseudo` 12, `open_loc` 40, `--crop-p 0.25 --degrade 0.3 --bs 14` | 12,000, 1e-4 | **shipped** (v1.4.0); right shoulder on 20 of 44 real photos v7 failed on (v7: 2) |
 | reader s4 | s3b | v2_hand3, v3_plated, v6_wild, `v9_am` listed 7 times, `v9_all` 16, `--teacher` s3b `--distill 0.3 --degrade 0.3 --real-frac 0.3` | 14,000, 1e-4 | with locator v8: online development photos 32.3% auto / 42.1% given, KeyNet 98.6% |
-| **reader s4b** | 70% s3b + 30% s4 (`blend.py`) | | | **shipped** (v1.4.0); with locator v8 and the longer Kwikset blade: online development photos 37.2% / 43.3% (from 30.5% / 37.2%), test photos 32.9% / 41.4% (from 30.0% / 40.0%), KeyNet 99.2%, `dev_wild` 82.5% / 91.5% |
+| **reader s4b** | 70% s3b + 30% s4 (`blend.py`) | | | previous shipped (v1.4.0); with locator v8 and the longer Kwikset blade: online development photos 37.2% / 43.3% (from 30.5% / 37.2%), test photos 32.9% / 41.4% (from 30.0% / 40.0%), KeyNet 99.2%, `dev_wild` 82.5% / 91.5% |
+| **reader s5** | s4 | v3_plated, v6_wild, `v9_am` listed 4 times, `v9_all` 5, `v10_am` 5, `v10_all` 7, `--teacher` s3b `--distill 0.15 --degrade 0.35 --real-frac 0.25` | 24,000, 1.2e-4 | **shipped** (v1.5.0); with locator v8 and the soft adjacent-cut limit: online development photos 39.6% / 47.0% (from 37.2% / 43.3%), test photos 41.4% / 52.9% (from 32.9% / 41.4%), KeyNet 98.9%, `dev_wild` 87.5% / 94.8% |
 
 Rebuilding the shipped pair from scratch (paths relative to `train/`):
 
@@ -133,7 +136,7 @@ cd train
 ../.venv/bin/python export_onnx.py --locator ../runs/locator_v4/last.pt --reader ../runs/reader_v5/last.pt --fp16   # into web/public/models
 ```
 
-The shipped locator is locator v5 fine-tuned with American Lock renders and real KeyNet landmarks (v6c), then with real-photo conditions (v7); the shipped reader is a distilled student of reader v9 (s1), fine-tuned the same way (s3b). Both were then fine-tuned on renders with corrected key shapes (v8, s4), and the reader was blended with the one it started from (s4b):
+The shipped locator is locator v5 fine-tuned with American Lock renders and real KeyNet landmarks (v6c), then with real-photo conditions (v7); the shipped reader is a distilled student of reader v9 (s1), fine-tuned the same way (s3b). Both were then fine-tuned on renders with corrected key shapes (v8, s4), and the reader was blended with the one it started from (s4b, v1.4.0). The shipped reader (s5) continues from s4 on more of those renders, this time with modelled fingers, and is not blended:
 
 ```
 D=../data/synth/v1,../data/synth/v2_hand,../data/synth/v2_hand3,../data/synth/v3_plated,../data/synth/v4_hard
@@ -159,7 +162,11 @@ N=$S/v9_am; A=$S/v9_all; O=../data/open_loc; rep() { for i in $(seq $1); do prin
     --teacher ../runs/reader_s3b/last.pt --distill 0.3 --data $S/v2_hand3,$S/v3_plated,$S/v6_wild$(rep 7 $N)$(rep 16 $A) \
     --real ../data/keynet/pseudo_v2 --real-frac 0.3 --degrade 0.3 --steps 14000 --lr 1e-4 --bs 12 --out ../runs/reader_s4
 ../.venv/bin/python blend.py ../runs/reader_s3b/last.pt ../runs/reader_s4/last.pt 0.3 ../runs/reader_s4b
-../.venv/bin/python export_onnx.py --locator ../runs/locator_v8/last.pt --reader ../runs/reader_s4b/last.pt --fp16
+N2=$S/v10_am; A2=$S/v10_all
+../.venv/bin/python train_reader.py --two-face --ortho --encoder convnext_nano.in12k --width 0.5 --init ../runs/reader_s4/last.pt \
+    --teacher ../runs/reader_s3b/last.pt --distill 0.15 --data $S/v3_plated,$S/v6_wild$(rep 4 $N)$(rep 5 $A)$(rep 5 $N2)$(rep 7 $A2) \
+    --real ../data/keynet/pseudo_v2 --real-frac 0.25 --degrade 0.35 --steps 24000 --lr 1.2e-4 --bs 12 --out ../runs/reader_s5
+../.venv/bin/python export_onnx.py --locator ../runs/locator_v8/last.pt --reader ../runs/reader_s5/last.pt --fp16
 ```
 
 Pseudo-labels (`train/pseudo_keynet.py`): for each fine-tuning photo the pipeline traces the edge, the exact spec outline of the known bitting is fitted to it, and only fits that pass a residual gate become labels. Pixels far from the fitted outline get zero weight.
@@ -168,7 +175,7 @@ A 12,000-step reader run takes about 1.75 h; the locator takes about 0.4 s per s
 
 ## Decoder
 
-The decoder has no trained weights. It fits every catalog type to the traced edge with an exact search (`train/decode.py`, `train/dpdecode.py`; the browser port is `web/src/lib/decode.ts` and `dp.ts`). Its settings were tuned on development renders and development photos and frozen before held-out sets were scored, with one exception: the December 3 changes (blade tops in the final search, American Lock blade .300 in, locator v6c) were also chosen with the held-out web test photos in view, so those photos are no longer an untouched test. The stronger Weiser prior of December 15 was priced on the Weiser and Kwikset renders of `dev_wild`. The decoder that ships is the one in the repository.
+The decoder has no trained weights. It fits every catalog type to the traced edge with an exact search (`train/decode.py`, `train/dpdecode.py`; the browser port is `web/src/lib/decode.ts` and `dp.ts`). Its settings were tuned on development renders and development photos and frozen before held-out sets were scored, with one exception: the December 3 changes (blade tops in the final search, American Lock blade .300 in, locator v6c) were also chosen with the held-out web test photos in view, so those photos are no longer an untouched test. The stronger Weiser prior of December 15 was priced on the Weiser and Kwikset renders of `dev_wild`. Codes that break a maker's adjacent-cut limit (MACS) are allowed at a small fit penalty (`dpdecode.DP_OVER`, 0.003 per depth step), because some real keys do. The decoder that ships is the one in the repository.
 
 ## Evaluation
 
@@ -183,12 +190,12 @@ LD_CACHE_ONLY=1 ../.venv/bin/python cache_bench.py ../data/synth/big_clear_s100 
 ```
 
 - "Exact" means the key type and every cut are right. "Type given" means the user picked or confirmed the key type. "Physically equivalent" counts an automatic answer of a different type that cuts the same key (within 0.015 inch in position and 0.008 inch in depth), such as Lockwood LW4 against Schlage SC1.
-- The exact search runs in C (`train/dpcore.c`, compiled on first use with `cc -march=native` into `~/.cache/lockdecoder`), about three times faster than the numba version it falls back to without a compiler, with identical results. `LD_NATIVE=0` turns it off.
+- The exact search runs in C (`train/dpcore.c`, compiled on first use with `cc -march=native` into `~/.cache/lockdecoder`), with identical results to the numba version it falls back to without a compiler. One call covers a whole grid of alignments, which makes a decode about 2.5 times faster than one call per alignment. `LD_NATIVE=0` turns it off.
 - `--rowcache` stores decoded rows keyed by a hash of `decode.py`, `dpdecode.py` and `catalog.json`, so any decoder change re-decodes everything and no stale result is reused. `--variants` evaluates decoder settings without editing the code.
 - The 95% lower bounds are one-sided Clopper-Pearson. 59 of 59 is the smallest result whose bound clears 95%; 19 of 20 only shows 78%.
 - Browser parity: `train/export_parity.py` exports cached edges with Python's decodes, and `web/scripts/parity.ts` decodes them with the browser code. The automatic decode, the type-given decode and the confidence tier must all match.
 - Real-photo comparisons: `eval_report.py ROWS... [--vs ROWS...] [--kh-splits train,val] [--by-type] [--tiers]` reads the per-photo rows of `bench_decoder.py --rows`. It gives exact accuracy per set (and per type) with 95% intervals that resample whole sources (a video, post or listing; both faces of a KeyNet key), and with `--vs` a paired comparison: the photos only one model reads exactly, a paired cluster-bootstrap interval for the difference and an exact McNemar p-value. `--kh-splits` selects splits of the unpublished labelled photos.
-- Confidence tiers: `calibrate.py ROWS... --kh-splits train,val` fits `decode.confidence`, a logistic model of "the automatic reading is exact" on four features (log fit error, log smallest cut or bitting margin, log gap to the next key type, log resolution), with five-fold cross-validation grouped by source. The tier thresholds are set on the real photos (KeyNet only reports and gets a quarter weight in the fit). It prints the coefficients and thresholds for `decode.py` and `decode.ts`, a risk-coverage table and the cross-validated tiers.
+- Confidence tiers: `calibrate.py ROWS... --kh-splits train,val` fits `decode.confidence`, a logistic model of "the automatic reading is exact" on four features (log fit error, log smallest cut or bitting margin, log gap to the next key type, log resolution), with five-fold cross-validation grouped by source. The tier thresholds are set on the real photos (the shipped ones with `--low 0.15`) (KeyNet only reports and gets a quarter weight in the fit). It prints the coefficients and thresholds for `decode.py` and `decode.ts`, a risk-coverage table and the cross-validated tiers.
 - Decoder variants: `bench_decoder.py CACHE... --variants JSON [--per-family N]` scores settings (as `family_report.py --variants`) on the same cached edges in one worker pool, with gains and losses against the first variant and the share and errors of high-confidence results. Do not change `decode.py` or `dpdecode.py` on the machine while a run is in progress.
 - Real-photo misses: `truth_fit.py PHOTO_DIR OUT_DIR` draws the photo with the four landmarks, the straightened crop with the true and decoded outlines on the cut gauge, and the traced edge, and says whether the truth fits worse (edge, datum or spec) or better (search).
 - Stamped codes: `stamp_data.py` (KeyNet head crops), `stamp_ocr.py` (PP-OCRv4 through RapidOCR, run from a separate environment with `rapidocr_onnxruntime`), `stamp_check.py CACHE OCR.json --tol 0.003` (accept a stamp only if it fits the traced edge).

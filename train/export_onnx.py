@@ -90,7 +90,7 @@ def export(model, shape, path, storage=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--locator", default=str(ROOT / "runs/locator_v8/last.pt"))
-    ap.add_argument("--reader", default=str(ROOT / "runs/reader_s4b/last.pt"))
+    ap.add_argument("--reader", default=str(ROOT / "runs/reader_s5/last.pt"))
     ap.add_argument("--locator-encoder", default="convnext_tiny.fb_in22k")
     ap.add_argument("--reader-encoder", default="convnext_tiny.fb_in22k")
     ap.add_argument("--out", default=str(ROOT / "web/public/models"))

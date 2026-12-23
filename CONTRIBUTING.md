@@ -10,8 +10,8 @@ LockDecoder splits perception (learned) from key geometry (exact specs):
 
 1. **Locate (`train/models.py:Locator`, `web/src/lib/infer.worker.ts`)**: ConvNeXt-Tiny predicts 4 blade landmarks (`shoulder_bit`, `shoulder_back`, `back_tip`, `tip`) on a 512×512 letterboxed image. When the key is small or landmark confidence is borderline, a second zoomed pass crops around the initial detection and keeps the sharper result.
 2. **Straighten (`train/common.py:crop_affine`, `web/src/lib/geometry.ts`)**: Resamples the original full-resolution photo into a 768×320 canonical strip (`180 px` per blade height) with the vertical axis kept perpendicular to the blade back (`ortho=True`).
-3. **Read (`train/models.py:UNet`, `train/train_reader.py`)**: A distilled two-face U-Net (`reader s4b`, 32 MB) traces two amodal masks in the canonical strip: channel 0 is the near-face blade outline; channel 1 is the far-face outline, whose offset from the near face measures long-axis camera tilt (`tan θ = far_offset / thickness_ratio`). Steps 2–3 iterate twice to re-center on the traced blade, then do a final read at `0.55` source px/crop px (~99 source px per blade height).
-4. **Decode (`train/decode.py`, `train/dpdecode.py`, `web/src/lib/decode.ts`, `dp.ts`, `web/wasm/dpcore.c`)**: Matches the 1D cut edge against every type in `engine/catalog.json`. Over an alignment grid `(sx, dx, k)`, a Viterbi dynamic program finds the globally optimal MACS-valid bitting at every grid point (running in WebAssembly SIMD across up to 6 workers in the browser). Types are ranked by fit residual, a mild frequency prior, and high-resolution geometric plausibility.
+3. **Read (`train/models.py:UNet`, `train/train_reader.py`)**: A distilled two-face U-Net (`reader s5`, 32 MB) traces two amodal masks in the canonical strip: channel 0 is the near-face blade outline; channel 1 is the far-face outline, whose offset from the near face measures long-axis camera tilt (`tan θ = far_offset / thickness_ratio`). Steps 2–3 iterate twice to re-center on the traced blade, then do a final read at `0.55` source px/crop px (~99 source px per blade height).
+4. **Decode (`train/decode.py`, `train/dpdecode.py`, `web/src/lib/decode.ts`, `dp.ts`, `web/wasm/dpcore.c`)**: Matches the 1D cut edge against every type in `engine/catalog.json`. Over an alignment grid `(sx, dx, k)`, a Viterbi dynamic program finds the globally optimal bitting at every grid point, with a small penalty for cuts beyond the maker's adjacent-cut limit (MACS) (running in WebAssembly SIMD across up to 6 workers in the browser). Types are ranked by fit residual, a mild frequency prior, and high-resolution geometric plausibility.
 5. **Stamped code (`web/src/lib/stamp.ts`, `train/stamp_check.py`)**: Optional on-device OCR (`stamp_det.onnx`, `stamp_rec.onnx`) reads digits stamped on the bow and accepts them only when valid for the key type and consistent with the traced cut edge.
 
 `engine/catalog.json` is the single source of truth for all key specifications. `web/scripts/sync-assets.mjs` (`npm run sync`) copies it into `web/src/lib/catalog.json`.
@@ -68,7 +68,7 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 - **Real photos decide what ships.** Synthetic validation metrics (`root_mae_mm`, `within_half_step`) are necessary checks, not sufficient. Always verify on KeyNet, and on labelled photos of your own if you have them (`eval_photos.py`), before promoting a checkpoint:
   ```bash
   cd train
-  LD_LOCATOR=../runs/locator_v8/last.pt LD_READER=../runs/reader_s4b/last.pt \
+  LD_LOCATOR=../runs/locator_v8/last.pt LD_READER=../runs/reader_s5/last.pt \
     ./eval_all.sh my_tag keynet
   ../.venv/bin/python family_report.py ../runs/analysis/my_tag/keynet --rowcache
   ```
@@ -81,7 +81,7 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
 - **Exporting ONNX for the browser:**
   ```bash
   cd train
-  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v8/last.pt --reader ../runs/reader_s4b/last.pt --fp16
+  ../.venv/bin/python export_onnx.py --locator ../runs/locator_v8/last.pt --reader ../runs/reader_s5/last.pt --fp16
   ```
   `--fp16` stores weights in fp16 while keeping fp32 arithmetic (full fp16 arithmetic on WebGPU drifts enough to flip borderline cuts). `--int8` halves the download again: weights are stored as int8 with one scale per output channel and expanded to fp32 when the model loads.
 
