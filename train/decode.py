@@ -587,6 +587,44 @@ _geo_s = 0.0
 _a_center = 1.0  # expected depth/horizontal scale ratio (cos of the measured long-axis tilt)
 
 
+RANK = True         # choose codes and key types with rank.py instead of the lowest fit error
+KEEP_TABLE = False  # leave every candidate's features in the results (fit_rank.py)
+
+
+def _order(r):
+    return -r["util"] if RANK and "util" in r else r["score"]
+
+
+def _ranked(f, r, h, H0, xtip):
+    """The result r of one key type with the code rank.py prefers, its score `util`, the log-sum `lse`
+    of every candidate's score, and the runner-up."""
+    import rank
+    codes, where, F = rank.table(f, h, H0, xtip, r, _a_center)
+    if KEEP_TABLE:
+        r["table"] = (codes, F)
+    if not RANK:
+        return r
+    z = F @ rank.WEIGHTS[:-1]
+    top = np.argsort(-z, kind="stable")[:2]
+    best = codes[top[0]]
+    if where[top[0]] is not None and best != tuple(r["codes"]):
+        a = _aligned(f, h, xtip, dict(codes=list(best)), *where[top[0]])
+        r = {**r, **refine_codes(f, h, a, xtip, passes=0)} if a else {**r, "codes": list(best)}
+    r.update(util=float(z[top[0]]), lse=float(z.max() + np.log(np.exp(z - z.max()).sum())))
+    r.pop("alt_margin", None)
+    r["alt_codes"] = list(codes[top[1]]) if len(top) > 1 else None
+    r["alt_util"] = float(z[top[1]]) if len(top) > 1 else None
+    return r
+
+
+def probability(results):
+    """Probability of the first result's code among every candidate of every key type."""
+    if not results or "util" not in results[0]:
+        return 0.0
+    m = max(r["lse"] for r in results)
+    return float(np.exp(results[0]["util"] - m) / sum(np.exp(r["lse"] - m) for r in results))
+
+
 def _family_score(f, r, xsh):
     s = r["err"] + PRIOR_SCALE * (PRIOR.get(f.id, 0.004) + (0.002 if f.status != "verified" else 0.0))
     if _geo_s > 0:
@@ -677,8 +715,17 @@ def reframe(arr, s, r):
     return out
 
 
-def decode(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_center=None, far_offset=None):
-    """decode_frame, plus the neck alternative for NECK_FAMS (see NECK_FAMS)."""
+def decode(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_center=None, far_offset=None, head=None):
+    """decode_frame, plus the neck alternative for NECK_FAMS (see NECK_FAMS). head: probabilities of the
+    key's head (head.py), which weigh in when key types are compared."""
+    results = _decode(top, bot, families, fixed, joint, px_per_bh, a_center, far_offset)
+    if head is None or not RANK or not results or "util" not in results[0]:
+        return results
+    import rank
+    return rank.with_head(results, head)
+
+
+def _decode(top, bot, families, fixed, joint, px_per_bh, a_center, far_offset):
     results = decode_frame(top, bot, families, fixed, joint, px_per_bh, a_center, far_offset)
     fams = [f for f in (families or FAMILIES) if f.id in NECK_FAMS and (fixed is None or f.id == fixed)]
     s = neck_step(top) if fams else None
@@ -691,13 +738,16 @@ def decode(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_ce
                 if (r.update(neck=(s, rr)) or True)]
         if not alts:
             continue
-        alt = min(alts, key=lambda r: r["score"])
+        if KEEP_TABLE:
+            results += alts
+            continue
+        alt = min(alts, key=_order)
         cur = next((i for i, r in enumerate(results) if r["family"] == f.id), None)
-        if cur is None or alt["score"] < results[cur]["score"]:
+        if cur is None or _order(alt) < _order(results[cur]):
             if cur is not None:
                 results.pop(cur)
             results.append(alt)
-    return sorted(results, key=lambda r: r["score"])
+    return sorted(results, key=_order)
 
 
 def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None, a_center=None, far_offset=None):
@@ -718,9 +768,10 @@ def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None
     rf = res_factor(px_per_bh)
     _beta_prior = BETA_PRIOR + (BETA_HIRES - BETA_PRIOR) * (rf - 1) / 15.0
     _geo_s = (rf - 1) / 15.0
-    h, xsh = blade_heights(top, bot)
-    if h is None:
+    frame = blade_frame(top, bot)
+    if frame is None:
         return []
+    h, xsh, _, H0 = frame
     _xsh = xsh
     # A deep first cut can remove the uncut blade behind the shoulder (Weiser, Yale): the height
     # normalisation then rests on a cutter flank, so the depth scale is not tied to the spacing.
@@ -766,8 +817,8 @@ def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None
             r.update(family=f.id, name=f.name, status=f.status, xtip=float(xtip), refined=f.id in full,
                      a_center=_a_center)
             r["score"] = _family_score(f, r, xsh)
-            results.append(r)
-        return sorted(results, key=lambda r: r["score"])
+            results.append(_ranked(f, r, h, float(H0), xtip) if RANK or KEEP_TABLE else r)
+        return sorted(results, key=_order)
     for f in fams:
         coarse = fit_family(f, h, xtip, np.arange(0.9, 1.101, COARSE_STEP[0]), np.arange(xsh - 0.06, xsh + 0.061, COARSE_STEP[1]),
                             np.arange(-0.04, 0.041, 0.04), [1.0])
@@ -811,41 +862,16 @@ def decode_frame(top, bot, families=None, fixed=None, joint=None, px_per_bh=None
     return results
 
 
-def conf_vector(err, mm, gap, ppb):
-    """Features of the confidence model (train/calibrate.py): log fit error, log smallest margin
-    (any single cut moved, or the best different bitting), log gap to the best other key type, and
-    log resolution. Mirrored in web/src/lib/decode.ts."""
-    lg = lambda v: float(np.log(max(v, 1e-4)))
-    ppb = ppb if ppb and np.isfinite(ppb) else 45.0
-    return [lg(err), lg(mm), lg(min(gap, 1.0)), float(np.log(max(ppb, 10.0) / 80.0))]
+# Tiers on the probability of the first result, set by fit_rank.py on real photos from sources its weights
+# had not seen: at or above CONF_HIGH, readings were exact four times in five; from CONF_MEDIUM, three in
+# five; below it, one in five. Mirrored in web/src/lib/decode.ts.
+CONF_HIGH = 0.61
+CONF_MEDIUM = 0.37
 
 
-# Logistic model of "the top reading is exact" over conf_vector (intercept first) and its tier
-# thresholds, fitted by train/calibrate.py on the real development photos and KeyNet. The thresholds
-# are set on real photos: at or above CONF_HIGH, readings were exact about two times in three
-# (KeyNet: 99.2%); from CONF_MEDIUM, about one time in three; below it, about one time in seven.
-# Mirrored in web/src/lib/decode.ts.
-CONF_BETA = (-6.1297, -2.2816, 0.5032, 0.2232, -0.0448)
-CONF_HIGH = 0.502
-CONF_MEDIUM = 0.2812
-
-
-def conf_prob(results, px_per_bh=None):
-    """Modelled probability that the top decode is exact."""
-    r = results[0]
-    # Smallest margin: any single cut moved (at the chosen alignment) or the best different bitting
-    # at any alignment the exact search visited (dpdecode alt_margin).
-    mm = min(list(r.get("cut_margins") or [0.0]) + ([r["alt_margin"]] if "alt_margin" in r else []))
-    gap = results[1]["score"] - r["score"] if len(results) > 1 else 1.0
-    z = CONF_BETA[0] + sum(b * v for b, v in zip(CONF_BETA[1:], conf_vector(r["err"], mm, gap, px_per_bh)))
-    return float(1.0 / (1.0 + np.exp(-z)))
-
-
-def confidence(results, px_per_bh=None):
-    """Calibrated tier for the top decode: "high", "medium" or "low"."""
-    if not results:
-        return "low"
-    p = conf_prob(results, px_per_bh)
+def confidence(results):
+    """Tier for the top decode: "high", "medium" or "low"."""
+    p = probability(results)
     return "high" if p >= CONF_HIGH else "medium" if p >= CONF_MEDIUM else "low"
 
 

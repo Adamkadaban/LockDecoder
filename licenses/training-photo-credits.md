@@ -1,7 +1,7 @@
 # Openly licensed training photos
 
 These 62 photos from Wikimedia Commons, Openverse and Open Images were among the training images of the
-locator in releases v1.4.0 and v1.5.0. Four points were marked on one key in each; the photos were scaled down and
+locator in releases v1.4.0 to v1.6.0. Four points were marked on one key in each; the photos were scaled down and
 are not redistributed.
 
 - [2022-05-23 15 32 35 An old house key in Hamilton Township, Mercer County, New Jersey](https://commons.wikimedia.org/wiki/File:2022-05-23_15_32_35_An_old_house_key_in_Hamilton_Township,_Mercer_County,_New_Jersey.jpg) by Famartin, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)

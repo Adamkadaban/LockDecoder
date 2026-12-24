@@ -10,14 +10,18 @@ import { createSession, runSession } from './ortQueue';
 // Head window in blade heights: x from the shoulder (0) toward the bow, y up from the blade back
 // (train/stamp_data.py HX, HY, RES).
 const HX = [-2.7, 0.15], HY = [-1.05, 2.05], RES = 48;
+// Window of the head recogniser (train/head.py HX, HY, RES).
+export const HEAD_VIEW = { x: [-3.3, 0.2], y: [-1.25, 2.25], res: 64 };
 // Model indices of the digits in the PP-OCRv4 recogniser's character table (index 0 is the CTC blank).
 const DIGIT: Record<number, string> = { 25: '2', 26: '0', 27: '8', 29: '7', 93: '1', 94: '3', 631: '5', 632: '4', 933: '6', 1109: '9' };
 const DET_THRESH = 0.3, BOX_THRESH = 0.5, UNCLIP = 1.6, TEXT_SCORE = 0.5, DET_MIN_SIDE = 736;
 
+const STAMP_VIEW = { x: HX, y: HY, res: RES };
+
 export interface StampCandidate { digits: string; conf: number }
 
 /** The key head in the canonical frame (blade to the right), never mirrored. */
-export function headCrop(img: RGBAImage, M: Affine): RGBAImage {
+export function headCrop(img: RGBAImage, M: Affine, { x: HX, y: HY, res: RES } = STAMP_VIEW): RGBAImage {
   const s = PX / RES;
   // head px -> crop px, then crop px -> image px (M).
   const T: Affine = [s, 0, (HX[0] - X0) * PX + 0.5 * s - 0.5, 0, s, (Y1 - HY[1]) * PX + 0.5 * s - 0.5];

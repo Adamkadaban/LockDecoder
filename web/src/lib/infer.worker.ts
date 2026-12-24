@@ -8,7 +8,7 @@ import {
 } from './geometry';
 import { type RGBAImage, bitmapToImage, letterbox, toTensor, warpCrop } from './image';
 import { createSession, runSession } from './ortQueue';
-import { StampReader, type StampCandidate, headCrop } from './stamp';
+import { HEAD_VIEW, StampReader, type StampCandidate, headCrop } from './stamp';
 
 export interface PipelineResult {
   width: number; height: number;
@@ -17,11 +17,13 @@ export interface PipelineResult {
   top: Float64Array; bot: Float64Array; decodes: Decode[];
   timings: Record<string, number>; backend: string; pxPerBh: number;
   farOffset: number | null; // far-face offset (bh) from a two-face reader: long-axis tilt; null if unmeasured
+  head: number[] | null; // probabilities of the key's head (train/head.py CLASSES), null without that model
   stamp: StampCandidate[]; // digit strings read on the key head (checked against the edge when decoding)
 }
 
 let locator: ort.InferenceSession | null = null;
 let reader: ort.InferenceSession | null = null;
+let headModel: ort.InferenceSession | null = null;
 let backend = 'wasm';
 const initTimings: Record<string, number> = {};
 const stampReader = new StampReader();
@@ -35,19 +37,22 @@ async function init(base: string, forceWasm = false) {
   // error, that shape ops run on the CPU, which is by design.
   const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all', logSeverityLevel: 3 };
   const progress = (name: string) => (p: number) => postMessage({ type: 'progress', name, p });
-  const [locBuf, readBuf] = await Promise.all([
+  const [locBuf, readBuf, headBuf] = await Promise.all([
     fetchWithProgress(`${base}models/locator.onnx`, progress('locator')),
     fetchWithProgress(`${base}models/reader.onnx`, progress('reader')),
+    fetchWithProgress(`${base}models/head.onnx`, () => {}),
   ]);
   let t = performance.now();
   locator = await createSession(locBuf, opts);
   reader = await createSession(readBuf, opts);
+  headModel = await createSession(headBuf, opts);
   initTimings.sessions = performance.now() - t;
   // One run of each model on a blank input compiles the GPU shaders now, while the photo is being
   // taken, instead of during the first decode.
   t = performance.now();
   await runSession(locator, { input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
   await runSession(reader, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
+  await runSession(headModel, { input: new ort.Tensor('float32', new Float32Array(3 * HEAD_SIZE * HEAD_SIZE), [1, 3, HEAD_SIZE, HEAD_SIZE]) });
   initTimings.warmup = performance.now() - t;
   // The stamped-code reader is optional: it loads after the decoder is ready. A photo read while it
   // is still loading waits for it at the stamp step (see run); if it fails to load, photos are
@@ -176,6 +181,25 @@ async function locateIn(img: RGBAImage, focus?: Focus): Promise<{ pts: Pt[]; sco
   return first;
 }
 
+const HEAD_SIZE = Math.round((HEAD_VIEW.x[1] - HEAD_VIEW.x[0]) * HEAD_VIEW.res);
+
+/** Probabilities of the key's head, averaged over the head and its upside-down copy (head.py probs). */
+async function readHead(img: RGBAImage, M: Affine): Promise<number[]> {
+  const x = toTensor(headCrop(img, M, HEAD_VIEW)), n = HEAD_SIZE, out: number[] = [];
+  for (const flip of [false, true]) {
+    let v = x;
+    if (flip) {
+      v = new Float32Array(x.length);
+      for (let c = 0; c < 3; c++) for (let y = 0; y < n; y++) v.set(x.subarray((c * n + y) * n, (c * n + y + 1) * n), (c * n + n - 1 - y) * n);
+    }
+    const r = await runSession(headModel!, { input: new ort.Tensor('float32', v, [1, 3, n, n]) });
+    const z = Array.from(r[headModel!.outputNames[0]].data as Float32Array), m = Math.max(...z);
+    const e = z.map((q) => Math.exp(q - m)), s = e.reduce((a, b) => a + b, 0);
+    e.forEach((q, i) => { out[i] = (out[i] ?? 0) + q / s / 2; });
+  }
+  return out;
+}
+
 const READ_SCALE = 0.55;
 // Locator peak scores below this mean there is no key blade in the photo.
 const MIN_LANDMARK_SCORE = 0.52;
@@ -271,7 +295,7 @@ async function run(bmp: ImageBitmap, id: number, focus?: Focus): Promise<Pipelin
     const empty = new Float64Array(CW).fill(NaN);
     return { width: img.width, height: img.height, landmarks: pts, landmarkScores: scores, M: cropAffine(pts[1], pts[0], pts[2]),
       crop: { data: new Uint8ClampedArray(CW * CH * 4), width: CW, height: CH }, prob: new Float32Array(CW * CH),
-      top: empty, bot: empty, decodes: [], timings: t, backend, pxPerBh: 0, farOffset: null, stamp: [] };
+      top: empty, bot: empty, decodes: [], timings: t, backend, pxPerBh: 0, farOffset: null, head: null, stamp: [] };
   }
   let M = cropAffine(pts[1], pts[0], pts[2]);
   stage('straighten');
@@ -301,7 +325,10 @@ async function run(bmp: ImageBitmap, id: number, focus?: Focus): Promise<Pipelin
   t.read2 = performance.now() - t0;
   t0 = performance.now();
   // The client starts matching key types on these edges while the stamped code is read below.
-  postMessage({ type: 'edges', id, top, bot, pxPerBh, farOffset });
+  const head = await readHead(img, M);
+  t.head = performance.now() - t0;
+  t0 = performance.now();
+  postMessage({ type: 'edges', id, top, bot, pxPerBh, farOffset, head });
   let stamp: StampCandidate[] = [];
   if (!stampReader.ready) await Promise.race([stampLoading, new Promise((r) => setTimeout(r, STAMP_LOAD_WAIT_MS))]);
   if (stampReader.ready) {
@@ -309,7 +336,7 @@ async function run(bmp: ImageBitmap, id: number, focus?: Focus): Promise<Pipelin
   }
   t.stamp = performance.now() - t0;
   return { width: img.width, height: img.height, landmarks: pts, landmarkScores: scores, M, crop, prob, top, bot,
-    decodes: [], timings: t, backend, pxPerBh, farOffset, stamp };
+    decodes: [], timings: t, backend, pxPerBh, farOffset, head, stamp };
 }
 
 let ready: Promise<void> | null = null;

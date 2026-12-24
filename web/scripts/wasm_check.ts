@@ -15,8 +15,8 @@ const run = (c: any, wasm: boolean) => {
   const auto = decode(top, bot, undefined, true, c.ppb, opts);
   const given = decode(top, bot, c.family, true, c.ppb, opts);
   const ms = performance.now() - t0;
-  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.score, d.altCodes ?? null, d.altMargin ?? null]),
-    given.map((d) => [d.codes, d.score]), confidence(auto, c.ppb)]);
+  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.util, d.altCodes ?? null, d.altUtil ?? null]),
+    given.map((d) => [d.codes, d.util]), confidence(auto)]);
   return { key, ms };
 };
 setWasm(true);

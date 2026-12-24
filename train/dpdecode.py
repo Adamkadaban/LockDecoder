@@ -335,10 +335,10 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
             break
     seen = {}  # full-datum fits: best error per distinct code vector (for the alternative margin)
 
-    def note(r):
+    def note(r, p):
         key = r[1].tobytes()
         if r[0] < seen.get(key, (np.inf,))[0]:
-            seen[key] = (r[0], r[1].copy())
+            seen[key] = (r[0], r[1].copy(), p)
 
     def pattern(cur, h, xtip, sh, step, iters, ab):
         """Move to the best neighbour on a (sx, dx, k) stencil, halving the step when the centre is best."""
@@ -349,7 +349,7 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
                   for ddx in (-st[1], 0.0, st[1]) if not dk == dsx == ddx == 0.0]
             for p, r in zip(al, dp_fits(f, h, xtip, al, *ab)):
                 if r is not None and ab is not DP_COARSE_AB:
-                    note(r)
+                    note(r, p)
                 if r is not None and r[0] < nb[0] - 1e-9:
                     nb = (r[0], *p, r[2], r[3], r[1], sh)
             if nb is cur:
@@ -370,7 +370,7 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
         if r is None:
             continue
         if ab1 is not DP_COARSE_AB:
-            note(r)
+            note(r, (sx, dx, k))
         cur = pattern((r[0], sx, dx, k, r[2], r[3], r[1], sh), h, xtip, sh, DP_PATTERN, DP_PATTERN_ITERS, ab1)
         if best is None or cur[0] < best[0]:
             best = cur
@@ -397,4 +397,6 @@ def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
     out["alt_margin"] = float(alt[0] - e) if alt else 1.0
     out["alt_codes"] = f.codes[alt[1]].tolist() if alt else None
     out["shear"] = sh
+    # The best codes the search saw and where (rank.py).
+    out["seen"] = [(float(v[0]), f.codes[v[1]].tolist(), v[2]) for v in sorted(seen.values(), key=lambda v: v[0])[:24]]
     return out

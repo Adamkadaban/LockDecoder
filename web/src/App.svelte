@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Decoder, stampDigits } from './lib/client';
   import { samePhoto } from './lib/samePhoto';
-  import { FAMILIES, altLimits, confidence, familyById, type Decode } from './lib/decode';
+  import { FAMILIES, altLimits, confidence, familyById, probability, type Decode } from './lib/decode';
   import type { PipelineResult } from './lib/infer.worker';
   import PhotoView from './lib/PhotoView.svelte';
   import GaugeStrip from './lib/GaugeStrip.svelte';
@@ -63,7 +63,7 @@
   const comparisonNote = $derived.by(() => {
     if (shots.length !== 2) return '';
     if (agree) return 'Both sides match.';
-    const better = shots[0].result.decodes[0].score <= shots[1].result.decodes[0].score ? 'first' : 'second';
+    const better = probability(shots[0].result.decodes) >= probability(shots[1].result.decodes) ? 'first' : 'second';
     return `Sides disagree — showing ${better} photo.`;
   });
 
@@ -75,14 +75,14 @@
   const loadPct = $derived(Math.round(((loadProgress.locator + loadProgress.reader) / 2) * 100));
   const fam = $derived(chosen ? familyById(chosen.family) : undefined);
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
-  const RATES = { photos: 234, auto: 40, given: 49, high: 72, medium: 31, low: 13 };
+  const RATES = { photos: 70, auto: 49, given: 54, high: 89, medium: 48, low: 24 };
 
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
   );
   let pool = $state<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
-  const shotTier = (s: Shot) => confidence(s.result.decodes, s.result.pxPerBh);
+  const shotTier = (s: Shot) => confidence(s.result.decodes);
   const agreementConfirms = $derived(agree && fam?.status === 'verified' && shots.every((s) => shotTier(s) !== 'low'));
   const confirmedBy = $derived.by((): 'stamp' | 'photos' | null => {
     if (!chosen || !result) return null;
@@ -93,7 +93,7 @@
   const tier = $derived.by(() => {
     if (!chosen || !result) return 'low';
     if (confirmedBy) return 'high';
-    let t = confidence(ranked, result.pxPerBh);
+    let t = confidence(ranked);
     if (t === 'high' && shots.length === 2 && !agree && shotTier(shots[1 - active]) !== 'low') t = 'medium';
     return t === 'medium' ? 'likely' : t;
   });
@@ -112,7 +112,7 @@
 
   const altDiff: number[] = $derived.by(() => {
     if (!chosen?.altCodes || !result || tier === 'high' || chosen.altCodes.length !== chosen.codes.length) return [];
-    if (!altLimits(ranked, result.pxPerBh)) return [];
+    if (!altLimits(ranked)) return [];
     return chosen.codes.map((c, i) => (c !== chosen!.altCodes![i] ? i : -1)).filter((i) => i >= 0);
   });
   const usingAlt = $derived(altDiff.length > 0 && codes.join() === chosen?.altCodes?.join());
@@ -304,7 +304,7 @@
         return;
       }
       shots = [...shots, { file: f, url: URL.createObjectURL(f), result: r }];
-      const best = shots[0].result.decodes[0].score <= shots[1].result.decodes[0].score ? 0 : 1;
+      const best = probability(shots[0].result.decodes) >= probability(shots[1].result.decodes) ? 0 : 1;
       if (!edited && familyChoice === 'auto' && selected === null) show(best);
       sideNote = '';
       announce = `${comparisonNote} Showing the ${active === 0 ? 'first' : 'second'} photo.`;
@@ -339,7 +339,7 @@
     if (id !== 'auto') {
       const want = id.startsWith('brand:') ? FAMILIES.filter((f) => f.brand === id.slice(6)).map((f) => f.id) : id;
       try {
-        rows = await decoder.redecode(result.top, result.bot, want, result.pxPerBh, result.farOffset, stampDigits(result));
+        rows = await decoder.redecode(result.top, result.bot, want, result.pxPerBh, result.farOffset, stampDigits(result), result.head);
       } catch (err) {
         if (req !== familyReq || result !== forResult) return;
         errorText = err instanceof Error ? err.message : String(err);

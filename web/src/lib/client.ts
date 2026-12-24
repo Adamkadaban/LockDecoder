@@ -1,5 +1,5 @@
 // Main-thread client for the inference worker.
-import { FAMILIES, FULL_FAMILIES, type Decode } from './decode';
+import { FAMILIES, FULL_FAMILIES, type Decode, withHead } from './decode';
 import type { Focus, PipelineResult } from './infer.worker';
 import type { DecodeReply } from './decode.worker';
 
@@ -31,7 +31,7 @@ export class Decoder {
   private listeners: Listener[] = [];
   /** Durations of the last decode's passes (ms) and the pool size, for the ?debug readout. */
   lastPasses: Record<string, number> = {};
-  private onEdges = new Map<number, (m: { top: Float64Array; bot: Float64Array; pxPerBh: number; farOffset: number | null }) => void>();
+  private onEdges = new Map<number, (m: { top: Float64Array; bot: Float64Array; pxPerBh: number; farOffset: number | null; head: number[] | null }) => void>();
   ready: Promise<string>;
   /** Model session creation and warm-up times (ms), for the ?debug readout. */
   initTimings: Record<string, number> = {};
@@ -117,7 +117,7 @@ export class Decoder {
     this.onEdges.set(id, (m) => {
       for (const l of this.listeners) l({ type: 'stage', name: 'match' });
       t0 = performance.now();
-      decoding = this.redecode(m.top, m.bot, family, m.pxPerBh, m.farOffset, stamp);
+      decoding = this.redecode(m.top, m.bot, family, m.pxPerBh, m.farOffset, stamp, m.head);
       decoding.catch(() => {});
     });
     let res: PipelineResult;
@@ -137,7 +137,7 @@ export class Decoder {
       if (!decoding) {
         for (const l of this.listeners) l({ type: 'stage', name: 'match' });
         t0 = performance.now();
-        decoding = this.redecode(res.top, res.bot, family, res.pxPerBh, res.farOffset, stampDigits(res));
+        decoding = this.redecode(res.top, res.bot, family, res.pxPerBh, res.farOffset, stampDigits(res), res.head);
       }
       res.decodes = await decoding;
       res.timings.decode = performance.now() - t0;
@@ -230,7 +230,7 @@ export class Decoder {
   /** Decode with one key type (`family`), the best of several (`family` an array, e.g. one brand's
    * types), or every type in the catalog (no `family`). */
   async redecode(top: Float64Array, bot: Float64Array, family?: string | string[], pxPerBh?: number,
-    farOffset: number | null = null, stampIn: string[] | Promise<string[]> = []): Promise<Decode[]> {
+    farOffset: number | null = null, stampIn: string[] | Promise<string[]> = [], head: number[] | null = null): Promise<Decode[]> {
     // Each worker keeps the coarse searches it ran for this token, so the second pass and any stamp
     // check reuse them instead of searching again (the results are identical).
     const token = this.nextId++;
@@ -260,7 +260,8 @@ export class Decoder {
     const res2 = await this.poolMap(second, (fam) => ({ top, bot, family: fam, pxPerBh, farOffset, quick: !full.has(fam), token }),
       { used, onDone: tick });
     this.lastPasses.full = performance.now() - tf;
-    const rows = res2.flat().sort((a, b) => a.score - b.score);
+    const rows = withHead(res2.flat().sort((a, b) => b.util - a.util), head);
+    const fit = Math.min(...rows.map((r) => r.score));
     stamp = await stampIn;
     if (!stamp.length || !rows.length) return rows;
     // A code stamped on the head: check it against the best type and the types with that many cuts that
@@ -269,18 +270,18 @@ export class Decoder {
     // wins; a type whose unconstrained fit is already worse cannot beat it. A stamped type within
     // STAMP_FAMILY_GAP of the best leads.
     const lens = new Set(stamp.map((s) => s.length));
-    const check = [rows[0], ...rows.filter((r) => r !== rows[0] && r.score <= rows[0].score + STAMP_WINDOW
+    const check = [rows[0], ...rows.filter((r) => r !== rows[0] && r.score <= fit + STAMP_WINDOW
       && lens.has(FAMILIES.find((f) => f.id === r.family)!.pins)).slice(0, STAMP_CHECKS)];
     let found: Decode | null = null;
     for (const r of check) {
-      if (found && r.score >= found.score) break;
-      const [s] = await fixed(r.family);
+      if (found && r.score >= found.score) continue;
+      const [s] = withHead(await fixed(r.family), head);
       if (s?.stamped && (!found || s.score < found.score)) found = s;
     }
     if (found) {
       const i = rows.findIndex((x) => x.family === found!.family);
       rows[i] = found;
-      if (i === 0 || found.score <= rows[0].score + STAMP_FAMILY_GAP) {
+      if (i === 0 || found.score <= fit + STAMP_FAMILY_GAP) {
         rows.splice(i, 1);
         rows.unshift(found);
       }

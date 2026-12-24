@@ -21,13 +21,14 @@ try {
     const t = ts.get(c.name);
     const autoPy = c.py_auto[0] ? `${c.py_auto[0][0]} ${c.py_auto[0][1].join('')}` : '-';
     const autoTs = t.auto[0] ? `${t.auto[0][0]} ${t.auto[0][1].join('')}` : '-';
-    const ok = autoPy === autoTs && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null) && c.py_tier === t.tier;
+    const ok = autoPy === autoTs && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null) && c.py_tier === t.tier
+      && Math.abs(c.py_p - t.p) < 0.01;
     if (!ok) {
       bad++;
-      console.log(`MISMATCH ${c.name}: auto ${autoPy} / ${autoTs}, given ${c.py_given} / ${t.given}, tier ${c.py_tier} / ${t.tier}`);
+      console.log(`MISMATCH ${c.name}: auto ${autoPy} / ${autoTs}, given ${c.py_given} / ${t.given}, tier ${c.py_tier} / ${t.tier}, probability ${c.py_p} / ${t.p}`);
     }
   }
-  console.log(`${py.length - bad} of ${py.length} cases agree (automatic decode, type-given decode and tier)`);
+  console.log(`${py.length - bad} of ${py.length} cases agree (automatic decode, type-given decode, tier and probability)`);
   process.exitCode = bad ? 1 : 0;
 } finally {
   await server.close();

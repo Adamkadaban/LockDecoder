@@ -57,7 +57,7 @@ def main():
                          far_offset=o.get("far_offset")) if res else []
         g = given[0]["codes"] if given else None
         auto_ok = bool(auto and auto["family"] == fam and auto["codes"] == truth)
-        tier = D.confidence(res, o.get("px_per_bh"))
+        tier = D.confidence(res)
         by[fam].append((auto_ok, g == truth))
         print(f"{f.name:40s} truth {fam} {truth}  auto {auto['family'] if auto else '-'} "
               f"{auto['codes'] if auto else '-'} ({tier})  given {g}  {'OK' if g == truth else 'MISS'}")

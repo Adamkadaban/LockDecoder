@@ -2,5 +2,5 @@
 excluded 2 renders listed in the --exclude file
 family    n   auto   lb95   phys  given   lb95    cut  auto family errors
 AM       99  0.990  0.953  0.990  1.000  0.970  1.000  AM5:1
-AM5      99  0.970  0.924  0.970  0.970  0.924  0.978  AM:1
-ALL     198  0.980  0.954  0.980  0.985  0.961   worst given 0.970
+AM5      99  0.980  0.938  0.980  0.980  0.938  0.988  Y1:1
+ALL     198  0.985  0.961  0.985  0.990  0.969   worst given 0.980

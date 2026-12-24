@@ -17,6 +17,7 @@ from train_locator import decode_heatmaps  # noqa
 ROOT = Path(__file__).resolve().parent.parent
 # The shipped pair (docs/TRAINING.md); override with LD_LOCATOR / LD_READER.
 DEFAULT_LOCATOR = os.environ.get("LD_LOCATOR", str(ROOT / "runs/locator_v8/last.pt"))
+DEFAULT_HEAD = Path(os.environ.get("LD_HEAD", str(ROOT / "runs/head_v1/last.pt")))  # key type hints; optional
 DEFAULT_READER = os.environ.get("LD_READER", str(ROOT / "runs/reader_s5/last.pt"))
 # Crop sampling scales (source px per crop px) for the final read. A single 0.55 (about 99 source px
 # per blade height) reads sharp real photos more reliably than full resolution, and matched or beat it
@@ -55,6 +56,10 @@ class Pipeline:
         self.reader = load_reader(reader_ckpt or DEFAULT_READER, device).to(device).eval()
         self.two_face = self.reader.head.out_channels == 2  # second channel: far-face outline (tilt)
         self.far = None  # far-face probability of the last read
+        self.head = None
+        if DEFAULT_HEAD.exists():
+            import head
+            self.head = head.model(DEFAULT_HEAD).to(device).eval()
 
     @torch.no_grad()
     def _locate_once(self, img):
@@ -156,6 +161,10 @@ class Pipeline:
             crop, prob = self.read(img, M)
         # Final read at each scale in SCALES (by default one); with several, the scale whose fast decode
         # fits best is kept and the exact search runs once on it.
+        head = None
+        if self.head is not None:
+            from head import head_crop, probs
+            head = probs(self.head, [head_crop(img, M)], self.device)[0]
         best = None
         src_scale = float(np.sqrt(abs(np.linalg.det(M[:, :2]))))
         for target in SCALES:
@@ -169,15 +178,15 @@ class Pipeline:
             ppb = 180.0 * min(src_scale, target)  # effective source px per blade height
             if CACHE_ONLY and len(SCALES) == 1:
                 return dict(landmarks=lm, scores=score, M=M, crop=crop, prob=prob, top=top, bot=bot, results=[],
-                            target=target, px_per_bh=ppb, far_offset=off, far=far)
+                            target=target, px_per_bh=ppb, far_offset=off, far=far, head=head)
             res = decode(top, bot, fixed=family, joint=False, px_per_bh=ppb, far_offset=off)
             cand = dict(landmarks=lm, scores=score, M=M, crop=crop, prob=prob, top=top, bot=bot, results=res,
-                        target=target, px_per_bh=ppb, far_offset=off, far=far)
+                        target=target, px_per_bh=ppb, far_offset=off, far=far, head=head)
             if best is None or (res and (not best["results"] or res[0]["score"] < best["results"][0]["score"])):
                 best = cand
         if best["results"]:
             best["results"] = decode(best["top"], best["bot"], fixed=family, joint=True, px_per_bh=best["px_per_bh"],
-                                     far_offset=best["far_offset"])
+                                     far_offset=best["far_offset"], head=head)
         return best
 
 

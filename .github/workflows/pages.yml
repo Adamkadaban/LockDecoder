@@ -18,7 +18,7 @@ concurrency:
 env:
   # The ONNX models are not in git; this release holds the pair the app ships, the stamp reader and
   # their checksums.
-  MODELS_RELEASE: v1.5.0
+  MODELS_RELEASE: v1.6.0
 
 jobs:
   build:
@@ -37,8 +37,8 @@ jobs:
           mkdir -p web/public/models
           cd web/public/models
           gh release download "$MODELS_RELEASE" --repo "$GITHUB_REPOSITORY" \
-            -p locator.onnx -p reader.onnx -p stamp_det.onnx -p stamp_rec.onnx -p SHA256SUMS
-          grep -E ' (locator|reader|stamp_det|stamp_rec)\.onnx$' SHA256SUMS | sha256sum -c -
+            -p locator.onnx -p reader.onnx -p head.onnx -p stamp_det.onnx -p stamp_rec.onnx -p SHA256SUMS
+          grep -E ' (locator|reader|head|stamp_det|stamp_rec)\.onnx$' SHA256SUMS | sha256sum -c -
           rm SHA256SUMS
       - run: npm ci
         working-directory: web

@@ -291,10 +291,12 @@ function jsFit(n: number, P: number, sIdx: Int32Array, xst: number[], f: Family,
   return { err: be, idx, a: GA[bg] / sx, beta: GB[bg] };
 }
 
+/** A code the exact search saw, its best error and where. */
+export interface Seen { err: number; codes: number[]; at: [number, number, number] }
+
 export interface DpResult {
+  seen?: Seen[]; // the best distinct codes at any visited alignment (rank.ts)
   err: number; sx: number; dx: number; k: number; a: number; beta: number; idx: number[];
-  altMargin?: number; // best different bitting at any visited alignment, minus err (see dpdecode.py)
-  altIdx?: number[]; // that bitting (code indices)
 }
 
 /** Coarse alignment grid (reduced datum set), candidates sorted by error. */
@@ -322,12 +324,16 @@ export function dpDecode(f: Family, h: Float64Array, xtip: number, xsh: number, 
     if (picked.length === topn) break;
   }
   // The pattern search revisits points; cache full-datum fits by alignment.
-  const memo = new Map<string, DpFit | null>();
+  const memo = new Map<string, { fit: DpFit; at: [number, number, number] } | null>();
   const fitFull = (sx: number, dx: number, k: number): DpFit | null => {
     const key = sx + ',' + dx + ',' + k;
     let r = memo.get(key);
-    if (r === undefined) { r = dpFit(f, h, xtip, xsh, sx, dx, k, DP_A, DP_BETA, geo); memo.set(key, r); }
-    return r;
+    if (r === undefined) {
+      const fit = dpFit(f, h, xtip, xsh, sx, dx, k, DP_A, DP_BETA, geo);
+      r = fit && { fit, at: [sx, dx, k] };
+      memo.set(key, r);
+    }
+    return r && r.fit;
   };
   let best: DpResult | null = null;
   for (const c of picked) {
@@ -351,11 +357,14 @@ export function dpDecode(f: Family, h: Float64Array, xtip: number, xsh: number, 
     if (!best || cur.err < best.err) best = cur;
   }
   if (best) {
-    const key = best.idx.join(',');
-    let alt: DpFit | null = null;
-    for (const r of memo.values()) if (r && r.idx.join(',') !== key && (!alt || r.err < alt.err)) alt = r;
-    best.altMargin = alt ? alt.err - best.err : 1;
-    best.altIdx = alt?.idx;
+    const seen = new Map<string, Seen>();
+    for (const r of memo.values()) {
+      if (!r) continue;
+      const key = r.fit.idx.join(), was = seen.get(key);
+      if (!was) seen.set(key, { err: r.fit.err, codes: r.fit.idx.map((j) => f.codes[j]), at: r.at });
+      else if (r.fit.err < was.err) { was.err = r.fit.err; was.at = r.at; }
+    }
+    best.seen = [...seen.values()].sort((a, b) => a.err - b.err).slice(0, 24);
   }
   return best;
 }

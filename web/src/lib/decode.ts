@@ -1,8 +1,9 @@
 // Profile extraction and spec decoding. Mirrors train/keyprofile.py and train/decode.py.
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
-import { type DpResult, dpCoarse, dpDecode, setACenter, setNoPlateau } from './dp';
+import { type DpResult, type Seen, dpCoarse, dpDecode, setACenter, setNoPlateau } from './dp';
 import { OPTS } from './options';
+import { HEAD_WEIGHT, rankCodes } from './rank';
 
 export interface Family {
   id: string; name: string; brand: string; pins: number; stop: 'shoulder' | 'tip';
@@ -18,8 +19,10 @@ export interface Decode {
   stations: number[]; measured: number[]; margins: number[]; xtip: number;
   line?: [number, number]; H0?: number; xsh?: number;
   beta: number; gamma: number; penalty: number;
-  altMargin?: number; // from the exact search: best different bitting at any visited alignment, minus err
-  altCodes?: number[]; // that bitting
+  util: number; // score of the code (rank.ts); the higher the better, comparable between key types
+  lse: number; // log of the summed exp(score) of every candidate code of this key type
+  altCodes?: number[]; // the runner-up code of this key type
+  altUtil?: number; // and its score
   stamped?: boolean; // the code stamped on the head was read and agrees with the traced edge
   neck?: [number, number]; // decoded from the edge re-anchored at a neck step: crop x = x / r + s, y = y / r
 }
@@ -326,7 +329,7 @@ function fitFamily(f: Family, h: Float64Array, xtip: number, sxs: number[], dxs:
           family: f.id, name: f.name, brand: f.brand, status: f.status, codes, err, score: err,
           sx, dx, k, sy, stations: xs, measured: target,
           margins: target.map((t, i) => Math.abs(t - roots[i]) / f.increment), xtip,
-          beta: 0, gamma: 1, penalty,
+          beta: 0, gamma: 1, penalty, util: 0, lse: 0,
         };
         if (!best || err < best.err) best = cand;
         if (all) all.push(cand);
@@ -550,16 +553,16 @@ export function decode(top: Float64Array, bot: Float64Array, fixed?: string, joi
     for (const r of NECK_R) {
       const d = decodeFrame(reframe(top, s, r), reframe(bot, s, r), f.id, joint, pxPerBh,
         { farOffset: opts.farOffset, stamp: opts.stamp })[0];
-      if (d && (!alt || d.score < alt.score)) { d.neck = [s, r]; alt = d; }
+      if (d && (!alt || d.util > alt.util)) { d.neck = [s, r]; alt = d; }
     }
     if (!alt) continue;
     const cur = results.findIndex((d) => d.family === f.id);
-    if (cur < 0 || alt.score < results[cur].score) {
+    if (cur < 0 || alt.util > results[cur].util) {
       if (cur >= 0) results.splice(cur, 1);
       results.push(alt);
     }
   }
-  return results.sort((a, b) => a.score - b.score);
+  return results.sort((a, b) => b.util - a.util);
 }
 
 function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint = true, pxPerBh?: number,
@@ -618,11 +621,10 @@ function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint
       const blank: Decode = {
         family: f.id, name: f.name, brand: f.brand, status: f.status, codes: dp.idx.map((j) => f.codes[j]),
         err: 0, score: 0, sx: dp.sx, dx: dp.dx, k: dp.k, sy: 1, stations: [], measured: [], margins: [], xtip,
-        beta: 0, gamma: 1, penalty: 0,
+        beta: 0, gamma: 1, penalty: 0, util: 0, lse: 0,
       };
       const al = aligned(f, h, xtip, blank, dp.sx, dp.dx, dp.k);
       if (al) out = refineCodes(f, h, al, xtip, 0, true);
-      if (out) { out.altMargin = dp.altMargin; out.altCodes = dp.altIdx?.map((j) => f.codes[j]); }
     }
     if (!out) {
       const coarse = fitFamily(f, h, xtip, range(0.9, 1.1, 0.025), range(xsh - 0.06, xsh + 0.06, 0.02), [-0.04, 0, 0.04], [1.0]);
@@ -635,11 +637,50 @@ function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint
     }
     out.family = f.id; out.name = f.name; out.brand = f.brand; out.status = f.status; out.xtip = xtip;
     out.line = bh.line; out.H0 = bh.H0; out.xsh = xsh;
-    if (fixed && opts.stamp?.length) out = withStamp(f, h, xtip, out, opts.stamp);
     out.score = familyScore(f, out, xsh);
+    out = ranked(f, h, bh.H0, xtip, xsh, out, dp?.seen);
+    if (fixed && opts.stamp?.length) {
+      out = withStamp(f, h, xtip, out, opts.stamp);
+      if (out.stamped) out.score = familyScore(f, out, xsh);
+    }
     results.push(out);
   }
-  return results.sort((a, b) => a.score - b.score);
+  return results.sort((a, b) => b.util - a.util);
+}
+
+/** The decode of one key type with the code rank.ts prefers (decode.py _ranked). */
+function ranked(f: Family, h: Float64Array, H0: number, xtip: number, xsh: number, r: Decode, seen?: Seen[]): Decode {
+  const list = rankCodes(f, h, H0, xtip, xsh, aCenter, seen, r, r.score - r.err, GEOM);
+  const [top, next] = list;
+  let out = r;
+  if (top.at && top.codes.join() !== r.codes.join()) {
+    const a = aligned(f, h, xtip, { ...r, codes: top.codes }, ...top.at);
+    out = a ? { ...r, ...refineCodes(f, h, a, xtip, 0, true) } : { ...r, codes: top.codes };
+  }
+  return { ...out, util: top.util, lse: top.util + Math.log(list.reduce((s, c) => s + Math.exp(c.util - top.util), 0)),
+    altCodes: next?.codes, altUtil: next?.util };
+}
+
+// Classes of the head recogniser (train/head.py); every other brand is the last one.
+const HEAD_BRANDS = ['Kwikset', 'Schlage', 'American'];
+/** No head rules a type out: copies come with off-brand heads (rank.py HEAD_FLOOR). */
+const HEAD_FLOOR = 0.15;
+
+/** Decodes re-ranked with the probabilities of the key's head (rank.py with_head). */
+export function withHead(rows: Decode[], head: number[] | null | undefined): Decode[] {
+  if (!head) return rows;
+  const lp = head.map((p) => Math.log(Math.min(Math.max(p, HEAD_FLOOR), 1))), top = Math.max(...lp);
+  return rows.map((r) => {
+    const i = HEAD_BRANDS.indexOf(r.brand), add = HEAD_WEIGHT * (lp[i < 0 ? 3 : i] - top);
+    return { ...r, util: r.util + add, lse: r.lse + add, altUtil: r.altUtil == null ? r.altUtil : r.altUtil + add };
+  }).sort((a, b) => b.util - a.util);
+}
+
+/** Probability of the first decode's code among every candidate of every key type (decode.py probability). */
+export function probability(results: Decode[]): number {
+  if (!results.length) return 0;
+  const m = Math.max(...results.map((r) => r.lse));
+  return Math.exp(results[0].util - m) / results.reduce((s, r) => s + Math.exp(r.lse - m), 0);
 }
 
 /** A stamped code is accepted when it fits the traced edge within this much of the best decode
@@ -647,8 +688,7 @@ function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint
 export const STAMP_TOL = 0.003;
 
 function validCodes(f: Family, codes: number[]): boolean {
-  return codes.length === f.pins && codes.every((c) => f.codes.includes(c)) &&
-    codes.every((c, i) => i === 0 || Math.abs(c - codes[i - 1]) <= f.macs);
+  return codes.length === f.pins && codes.every((c) => f.codes.includes(c));
 }
 
 /** Best fit of a fixed bitting near an alignment (train/truth_fit.py fit_codes). */
@@ -687,7 +727,7 @@ function withStamp(f: Family, h: Float64Array, xtip: number, best: Decode, stamp
     if (!validCodes(f, codes)) continue;
     if (codes.join() === best.codes.join()) return { ...best, stamped: true };
     const r = fitCodes(f, h, xtip, codes, best);
-    if (r && r.err <= best.err + STAMP_TOL) return { ...best, ...r, codes, stamped: true, altCodes: undefined, altMargin: undefined };
+    if (r && r.err <= best.err + STAMP_TOL) return { ...best, ...r, codes, stamped: true, altCodes: undefined, altUtil: undefined };
   }
   return best;
 }
@@ -741,42 +781,23 @@ export function shoulderCropX(d: Decode): number {
 
 export type Tier = 'high' | 'medium' | 'low';
 
-// Logistic confidence model and tier thresholds fitted by train/calibrate.py; mirrors decode.py.
-const CONF_BETA = [-6.1297, -2.2816, 0.5032, 0.2232, -0.0448];
-const CONF_HIGH = 0.502;
-const CONF_MEDIUM = 0.2812;
+// Tiers on the probability of the first decode, set by train/fit_rank.py; mirrors decode.py.
+const CONF_HIGH = 0.61;
+const CONF_MEDIUM = 0.37;
 
-/** Features of the confidence model; mirrors conf_vector() in train/decode.py. */
-export function confVector(err: number, mm: number, gap: number, ppb?: number): number[] {
-  const lg = (v: number) => Math.log(Math.max(v, 1e-4));
-  const p = ppb && Number.isFinite(ppb) ? ppb : 45;
-  return [lg(err), lg(mm), lg(Math.min(gap, 1)), Math.log(Math.max(p, 10) / 80)];
+const tierOf = (p: number): Tier => (p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM ? 'medium' : 'low');
+
+/** Confidence tier; mirrors confidence() in train/decode.py. */
+export function confidence(results: Decode[]): Tier {
+  return tierOf(probability(results));
 }
 
-/** Modelled probability that the top decode is exact; mirrors conf_prob() in train/decode.py. */
-export function confProb(results: Decode[], pxPerBh?: number): number {
+/** True when the runner-up code is what holds the tier down: without it the top result would rank
+ * higher. The app then shows both readings instead of a generic warning. */
+export function altLimits(results: Decode[]): boolean {
   const r = results[0];
-  // Smallest margin: any single cut moved, or the best different bitting the exact search visited.
-  const mm = Math.min(...(r.margins.length ? r.margins : [0]), r.altMargin ?? Infinity);
-  const gap = results.length > 1 ? results[1].score - r.score : 1;
-  const v = confVector(r.err, mm, gap, pxPerBh);
-  const z = CONF_BETA[0] + v.reduce((s, x, i) => s + CONF_BETA[i + 1] * x, 0);
-  return 1 / (1 + Math.exp(-z));
-}
-
-/** Calibrated confidence tier; mirrors confidence() in train/decode.py. */
-export function confidence(results: Decode[], pxPerBh?: number): Tier {
-  if (!results.length) return 'low';
-  const p = confProb(results, pxPerBh);
-  return p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM ? 'medium' : 'low';
-}
-
-/** True when the runner-up bitting (altMargin) is what holds the tier down: without it the top
- * result would rank higher. The app then shows both readings instead of a generic warning. */
-export function altLimits(results: Decode[], pxPerBh?: number): boolean {
-  const r = results[0];
-  if (!r || r.altMargin == null || !r.altCodes) return false;
+  if (!r?.altCodes || r.altUtil == null) return false;
+  const p = probability(results), q = p * Math.exp(r.altUtil - r.util);
   const rank: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
-  const without = confidence([{ ...r, altMargin: undefined }, ...results.slice(1)], pxPerBh);
-  return rank[without] > rank[confidence(results, pxPerBh)];
+  return rank[tierOf(p / (1 - q))] > rank[tierOf(p)];
 }

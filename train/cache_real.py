@@ -19,7 +19,7 @@ for f in sorted(Path(sys.argv[1]).iterdir()):
         continue
     img = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(f)).convert("RGB")), cv2.COLOR_RGB2BGR)
     o = P.run(img)
-    np.savez_compressed(out / f"{f.stem}.npz", top=o["top"], bot=o["bot"], M=o["M"], target=o.get("target") or 0,
+    np.savez_compressed(out / f"{f.stem}.npz", top=o["top"], bot=o["bot"], M=o["M"], head=o.get("head"), target=o.get("target") or 0,
                         truth=np.array(lab[1]), family=lab[0], px_per_bh=o.get("px_per_bh") or 0,
                         far_offset=np.nan if o.get("far_offset") is None else o["far_offset"], scores=o["scores"])
 print("ok")

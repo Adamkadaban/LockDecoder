@@ -56,7 +56,8 @@ def _one(path):
     top, bot = d["top"].astype(float), d["bot"].astype(float)
     off = float(d["far_offset"]) if "far_offset" in d and USE_TILT else float("nan")
     off = off if np.isfinite(off) else None
-    res = D.decode(top, bot, px_per_bh=ppb, far_offset=off)
+    head = d["head"] if "head" in d and d["head"].ndim else None
+    res = D.decode(top, bot, px_per_bh=ppb, far_offset=off, head=head)
     if D.USE_DP and D.DP_ONLY and any(r["family"] == fam and r.get("refined") for r in res):
         # Families are fitted independently: a fully refined given-family fit is already in res.
         given = [r for r in res if r["family"] == fam]
@@ -66,20 +67,14 @@ def _one(path):
     a = res[0] if res else None
     feat = None
     if a:
-        # Evidence available to the confidence tier (decode.confidence), for calibration (eval_report.py).
-        mm = min(list(a.get("cut_margins") or [0.0]) + ([a["alt_margin"]] if "alt_margin" in a else []))
-        feat = dict(err=float(a["err"]), score=float(a["score"]), mm=float(mm),
-                    gap=float(res[1]["score"] - a["score"]) if len(res) > 1 else 1.0, ppb=float(ppb),
-                    sx=float(a["sx"]), beta=float(a.get("beta", 0.0)), gamma=float(a.get("gamma", 1.0)),
-                    penalty=float(a.get("penalty", 0.0)), neck=bool(a.get("neck")),
-                    scores=[float(s) for s in d["scores"]] if "scores" in d else None)
+        feat = dict(p=D.probability(res), err=float(a["err"]), ppb=float(ppb), scores=[float(s) for s in d["scores"]] if "scores" in d else None)
     return dict(name=Path(path).stem, family=fam, truth=truth,
                 auto_ok=bool(a and a["family"] == fam and a["codes"] == truth),
                 auto_fam=a["family"] if a else None, auto_codes=a["codes"] if a else None,
                 auto_phys=bool(a and physically_equivalent(fam, truth, a["family"], a["codes"])),
                 given_ok=g == truth,
                 cuts_ok=sum(int(x == y) for x, y in zip(g or [], truth)), pred=g,
-                tier=D.confidence(res, ppb) if res else "low", feat=feat)
+                tier=D.confidence(res) if res else "low", feat=feat)
 
 
 def valid_key(r):
@@ -139,7 +134,7 @@ if __name__ == "__main__":
             # Decoded rows keyed by the decoder source and catalog, so only new files are decoded.
             import hashlib
             root = Path(__file__).resolve().parent
-            hsh = hashlib.md5(b"".join((root / f).read_bytes() for f in ("decode.py", "dpdecode.py", "../engine/catalog.json"))).hexdigest()[:10]
+            hsh = hashlib.md5(b"".join((root / f).read_bytes() for f in ("decode.py", "dpdecode.py", "rank.py", "../engine/catalog.json"))).hexdigest()[:10]
             rc = Path(cache).with_name(Path(cache).name + f".rows.{hsh}{'' if USE_TILT else '.notilt'}.jsonl")
             if rc.exists():
                 for line in rc.read_text().splitlines():
