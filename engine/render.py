@@ -51,6 +51,7 @@ CYCLE = os.environ["FAMILIES"].split(",") if os.environ.get("FAMILIES") else \
 # Clear-preset camera ranges, overridable for harder handheld benchmarks (e.g. TILT_MAX=15).
 TILT_MAX = float(os.environ.get("TILT_MAX", 6))
 # Relative weight of coloured (anodised or painted) keys among metal finishes; 6 in training.
+BRAND_HEADS = float(os.environ.get("BRAND_HEADS", 0))  # WIDE only: chance of the usual head for the key's brand
 COLOR_WEIGHT = float(os.environ.get("COLOR_WEIGHT", 6))
 SPAN_MIN = float(os.environ.get("SPAN_MIN", 0.5))
 TILT_MIN = float(os.environ.get("TILT_MIN", 0))
@@ -1318,6 +1319,10 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
         head_style = "american" if rng.random() < AMERICAN else None
     else:
         head_style = rng.choices([None, "schlage", "kwikset", "american"], [55, 20, 17, 8])[0]
+    head_rng = random.Random(seed * 71 + 5)  # own stream: other draws unchanged
+    if head_rng.random() < BRAND_HEADS:
+        head_style = head_rng.choices([head_style, "schlage5", "kwikset3"],
+                                      [15, 85, 0] if fam.name.startswith("SC") else [15, 0, 85] if fam.name.startswith("KW") else [70, 15, 15])[0]
     plated = rng.random() < PLATED
     key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
     finish = apply_finish(key, fam, meta, rng) if (not plated and rng.random() < FINISH) else None

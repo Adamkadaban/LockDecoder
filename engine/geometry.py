@@ -70,6 +70,13 @@ def real_tip(f: Family, bitting, L, rng: random.Random):
     return Polygon([(0.0, 0.0)] + pts), apex, bevel
 
 
+# Upper half outlines (distance from the neck, height above the head's axis; mm) of the head Kwikset-style
+# blanks share (six sides, three spokes) and the stepped one of Schlage-style blanks.
+KWIKSET3 = [(0.0, 8.5), (1.2, 11.0), (13.5, 11.7), (24.0, 3.4), (24.3, 2.4)]
+SCHLAGE5 = [(0.0, 6.7), (2.8, 6.9), (2.9, 9.0), (5.8, 9.2), (5.9, 11.0), (7.8, 11.2), (7.9, 12.0), (9.0, 13.2), (12.6, 13.2),
+            (13.8, 11.8), (14.0, 7.2), (20.8, 4.4)]
+
+
 def head_polygon(f: Family, style, rng: random.Random, real=False):
     """Head (bow) shape on the x<0 side. Returns (polygon, hole_center)."""
     H = f.blade_h
@@ -123,6 +130,14 @@ def head_polygon(f: Family, style, rng: random.Random, real=False):
             box(x0 + 2.0, cy - w / 2, -neck_len, cy + w / 2))
         shape = unary_union([body, flat.buffer(1.5, join_style=1).intersection(body.buffer(0.8))])
         hole = (x0 + 4.0, cy)
+    elif style in ("kwikset3", "schlage5"):  # the two common house-key heads as measured on photos
+        s = rng.uniform(0.93, 1.06)
+        half = KWIKSET3 if style == "kwikset3" else SCHLAGE5
+        half = [(-neck_len - s * d, s * y * rng.uniform(0.98, 1.02)) for d, y in half]
+        shape = Polygon([(x, cy + y) for x, y in half] + [(x, cy - y) for x, y in reversed(half)])
+        r = rng.uniform(0.3, 0.8) if style == "schlage5" else rng.uniform(1.0, 2.0)
+        shape = shape.buffer(-r, join_style=1).buffer(2 * r, join_style=1).buffer(-r, join_style=1)
+        hole = (-neck_len - s * 17.0, cy, s)
     elif style == "round":
         r = rng.uniform(9, 13)
         shape = Point(-neck_len - r + 0.5, cy).buffer(r, 96)
@@ -141,7 +156,7 @@ def head_polygon(f: Family, style, rng: random.Random, real=False):
         hole = (c[0] - r0 * 0.55, cy)
     if real and style != "american":  # the rounded bows reach past the neck: keep a neck before the shoulder
         dx = -neck_len - shape.bounds[2]
-        shape, hole = translate(shape, dx), (hole[0] + dx, hole[1])
+        shape, hole = translate(shape, dx), (hole[0] + dx, *hole[1:])
         neck = neck.union(box(shape.centroid.x, 0.0, 0.0, H))
     head = unary_union([shape, neck])
     return head, hole
@@ -170,6 +185,15 @@ def key_outline(f: Family, bitting, rng: random.Random, head_style=None, wear=0.
     if head_style == "schlage":
         hx, hy = hole_c
         hole_poly = Polygon([(hx + 2.2, hy - 3.2), (hx - 2.2, hy - 1.6), (hx - 2.2, hy + 1.6), (hx + 2.2, hy + 3.2)]).buffer(0.5, join_style=1)
+    elif head_style == "kwikset3":  # three openings between the spokes
+        hx, hy, s = hole_c
+        hole_poly = unary_union([Polygon([(hx - s * (d - 17.0), hy + s * y) for d, y in p]).buffer(-0.5).buffer(0.8, join_style=1)
+                                 for p in ([(11, 1.2), (11, 8.6), (18, 7.4)], [(11, -1.2), (11, -8.6), (18, -7.4)],
+                                           [(12.4, 0), (17.5, 5.2), (21.2, 2.2), (21.2, -2.2), (17.5, -5.2)])])
+    elif head_style == "schlage5":
+        hx, hy, s = hole_c
+        hole_poly = Polygon([(hx + s * 2.0, hy + s * 4.3), (hx - s * 1.9, hy + s * 2.5), (hx - s * 1.9, hy - s * 2.5),
+                             (hx + s * 2.0, hy - s * 4.3)]).buffer(0.5, join_style=1)
     elif head_style == "american":  # a wide slot across the bow
         hx, hy = hole_c
         hw, hl = rng.uniform(6.5, 8.5), rng.uniform(1.8, 2.6)
