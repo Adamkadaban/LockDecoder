@@ -132,7 +132,7 @@
     // Position badges above each cut, with a short leader to the decoded root.
     const r = Math.max(9, Math.min(13, s * 0.12));
     const badgeY = Math.max(...prof.map((p) => p[1])) + 0.42;
-    ctx.font = `600 ${Math.round(r * 1.15)}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.font = `600 ${Math.round(r * 1.15)}px 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     decode.stations.forEach((_, i) => {
@@ -159,7 +159,7 @@
       ctx.fillText(String(i + 1), bx, by + 0.5);
     });
     // Head and tip labels for orientation.
-    ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
+    ctx.font = "600 11px 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif";
     ctx.fillStyle = 'rgba(255, 248, 230, 0.95)';
     ctx.strokeStyle = 'rgba(20, 18, 14, 0.6)';
     ctx.lineWidth = 3;

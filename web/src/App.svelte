@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Decoder } from './lib/client';
   import { samePhoto } from './lib/samePhoto';
-  import { FAMILIES, altLimits, confidence, familyById, probability, type Decode } from './lib/decode';
+  import { FAMILIES, againstEdge, altLimits, certainty, confidence, familyById, type Decode } from './lib/decode';
   import type { PipelineResult } from './lib/infer.worker';
   import PhotoView from './lib/PhotoView.svelte';
   import GaugeStrip from './lib/GaugeStrip.svelte';
@@ -79,11 +79,8 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { photos: 119, auto: 72, stamp: 97, high: 93, medium: 59, low: 35 };
+  const RATES = { photos: 182, auto: 74, stamp: 96, high: 90, medium: 51, low: 32 };
 
-  const weakCuts: number[] = $derived(
-    chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
-  );
   let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
   const shotTier = (s: Shot) => confidence(s.result.decodes);
@@ -94,6 +91,9 @@
     if (agreementConfirms && chosen === shots[active]?.result.decodes[0]) return 'photos';
     return null;
   });
+  const weakCuts: number[] = $derived(
+    chosen && !confirmedBy ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
+  );
   const tier = $derived.by(() => {
     if (!chosen || !result) return 'low';
     if (confirmedBy) return 'high';
@@ -109,6 +109,8 @@
     result?.edges.farOffset != null && fam ? (Math.atan(Math.abs(result.edges.farOffset) / fam.thick) * 180) / Math.PI : 0,
   );
   const tilted = $derived(Math.round(tiltDeg) > 18);
+  // How blurred the cuts are to the reader. Above this fewer than half the keys are read right; coming closer cures small ones.
+  const blurry = $derived(!tooSmall && (result?.edges.blur ?? 0) > 0.028);
 
   const altDiff: number[] = $derived.by(() => {
     if (!chosen?.altCodes || !result || tier === 'high' || chosen.altCodes.length !== chosen.codes.length) return [];
@@ -117,10 +119,10 @@
   });
   const usingAlt = $derived(altDiff.length > 0 && codes.join() === chosen?.altCodes?.join());
   const twoReadings = $derived(altDiff.length > 0 && (!edited || usingAlt));
-  const retakeFirst = $derived(!confirmedBy && ((tier === 'low' && !twoReadings) || (tooSmall && tier !== 'high')));
+  const flaw = $derived([tooSmall ? 'small' : '', tilted ? 'tilted' : '', blurry ? 'blurry' : ''].filter(Boolean).join(' and '));
+  const cure = $derived([tooSmall ? 'closer' : '', tooSmall && tilted ? 'and' : '', tilted || !flaw ? 'from straight above' : '', blurry || !flaw ? 'with the cuts in focus' : ''].filter(Boolean).join(' '));
+  const retakeFirst = $derived(!confirmedBy && ((tier === 'low' && !twoReadings) || (flaw !== '' && tier !== 'high') || (chosen !== null && againstEdge(chosen))));
   const sideFirst = $derived((tier === 'likely' || twoReadings) && shots.length < 2 && !retakeFirst);
-  const flaw = $derived([tooSmall ? 'small' : '', tilted ? 'tilted' : ''].filter(Boolean).join(' and '));
-  const cure = $derived([tooSmall ? 'closer' : '', tilted || !tooSmall ? 'from straight above' : ''].filter(Boolean).join(' and ') + (flaw ? '' : ' with the blade sharp'));
   const otherReading = $derived(chosen ? (usingAlt ? chosen.codes : (chosen.altCodes ?? [])) : []);
 
   function switchReading() {
@@ -163,20 +165,16 @@
     if (agree && chosen === shots[active]?.result.decodes[0]) {
       return fam?.status !== 'verified' ? 'This key type is not verified yet, so depths may be off by 1.' : 'Both sides match, but one photo was a rough read.';
     }
-    if (tier === 'low' && !twoReadings) {
-      const why = flaw ? `: the key is ${flaw} in this photo` : '';
-      return weak ? `Check ${weak}, or retake ${cure}${why}.` : `Retake ${cure}${why}.`;
-    }
-    const doubt = flaw ? `The key is ${flaw} in this photo. Retake ${cure} to be surer.` : '';
-    if (twoReadings) {
-      const where = altDiff.length === codes.length ? 'every cut' : `cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`;
-      return `The readings differ at ${where}. ${codeText(chosen!.codes)} fits better. ${doubt}`.trim();
-    }
+    if (chosen && againstEdge(chosen)) return `This code comes from the number on the key, but the cuts in the photo do not match it. Retake ${cure} to check.`;
+    const why = flaw ? `The key is ${flaw} in this photo. ` : '';
+    if (tier === 'low' && !twoReadings) return `${why}${weak ? `Check ${weak}, or retake` : 'Retake'} ${cure}.`;
+    const doubt = why && `${why}Retake ${cure} to be surer.`;
+    if (twoReadings) return `${codeText(chosen!.codes)} fits better. ${doubt}`.trim();
     const check = weak || tier === 'likely' ? `Check ${weak || 'the cuts'} on the cut gauge.` : '';
     return `${check} ${doubt}`.trim();
   }
 
-  const rateRow = $derived(phase !== 'result' || confirmedBy === 'photos' ? null : confirmedBy ?? (twoReadings ? 'likely' : tier));
+  const rateRow = $derived(phase !== 'result' || confirmedBy === 'photos' || (edited && !usingAlt) ? null : confirmedBy ?? (twoReadings ? 'likely' : tier));
 
   function cutList(idx: number[]) {
     const n = idx.map((i) => i + 1);
@@ -314,7 +312,7 @@
         return;
       }
       shots = [...shots, { file: f, url: URL.createObjectURL(f), result: r }];
-      const best = probability(shots[0].result.decodes) >= probability(shots[1].result.decodes) ? 0 : 1;
+      const best = certainty(shots[0].result.decodes) >= certainty(shots[1].result.decodes) ? 0 : 1;
       if (!edited && !rereading && familyChoice === 'auto' && selected === null) show(best);
       sideNote = '';
       announce = agree ? `${comparisonNote} Showing the ${active === 0 ? 'first' : 'second'} photo.` : comparisonNote;
@@ -639,9 +637,9 @@
           {/if}
         </div>
 
-        <h1 class="verdict {rereadingAs ? 'high' : confirmedBy ? 'confirmed' : tier}" tabindex="-1" bind:this={outcomeHeading}
+        <h1 class="verdict {rereadingAs ? 'high' : confirmedBy ? (edited ? '' : 'confirmed') : tier}" tabindex="-1" bind:this={outcomeHeading}
           aria-describedby={shots.length === 2 && !agree ? 'comparison' : undefined}>
-          {#if rereadingAs}Reading as {rereadingAs}…{:else if twoReadings}Two readings fit{:else if edited}Edited ({verdictText().toLowerCase()}){:else}{verdictText()}{/if}
+          {#if rereadingAs}Reading as {rereadingAs}…{:else if twoReadings}Two readings fit{:else if edited}Edited{confirmedBy ? '' : ` (${verdictText().toLowerCase()})`}{:else}{verdictText()}{/if}
         </h1>
 
         <div class="code {tier}" role="group" aria-label="Bitting code, cut 1 nearest the head">
@@ -685,7 +683,6 @@
         </div>
 
         <div class="facts">
-          {#if chosen.stamped}<p class="note">Matches stamped code{edited ? ' (before edits)' : ''}.</p>{/if}
           {#if shots.length === 2 && !agree}<p class="note" id="comparison">{comparisonNote}</p>{/if}
           {#if !confirmedBy && reasonText()}<p class="note">{reasonText()}</p>{/if}
           {#if misfit}<p class="note warn-text">{misfit}</p>{/if}
@@ -697,7 +694,7 @@
         <div class="actions">
           {#if retakeFirst}
             <button class="primary" onclick={isTouch ? takePhoto : chooseFile}>{tooSmall ? 'Retake closer' : 'Retake photo'}</button>
-            <button class="secondary" onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited ? 'Copy edited' : 'Copy'}</button>
+            <button class="secondary" onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
           {:else}
             <button class={sideFirst ? 'secondary' : 'primary'} onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
             <button class="secondary" onclick={isTouch ? takePhoto : chooseFile}>New photo</button>
