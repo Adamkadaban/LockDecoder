@@ -79,7 +79,7 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The final test of v1.7.0 in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { photos: 119, auto: 71, given: 73, stamp: 97, high: 88, medium: 59, low: 33 };
+  const RATES = { photos: 119, auto: 71, given: 74, stamp: 97, high: 92, medium: 59, low: 33 };
 
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],

@@ -4,7 +4,7 @@ Per-type reports for the shipped models (locator v8, reader s6, ruler v1, head v
 
 | File | Set | Automatic / type given | v1.6.0 |
 |---|---|---|---|
-| `v1.7.0_online.txt` | 119 photos found online and kept out of development, read in the app | 70.6% / 73.1% | 43.7% / 52.9% (`v1.7.0_online_v1.6.0.txt`) |
+| `v1.7.0_online.txt` | 119 photos found online and kept out of development, read in the app | 71.4% / 73.9% | 43.7% / 52.1% (`v1.7.0_online_v1.6.0.txt`) |
 | `v1.7.0_keynet.txt` | KeyNet, 368 photos of real Schlage SC1 keys | 99.7% / 99.7% | 99.7% / 99.7% |
 | `v1.7.0_true_blanks.txt` | 298 renders of keys with true blanks and their makers' heads, 17 types, never trained on | 73.2% / 89.9% | 65.8% / 74.2% |
 | `v1.7.0_clear.txt` | 260 older clear renders, 13 types | 71.2% / 97.3% | 98.3% / 99.4% (16 types) |

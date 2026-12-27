@@ -31,13 +31,13 @@ Exact whole-key accuracy (every cut right) for the shipped `v1.7.0` models (`loc
 
 | Dataset | Samples | Auto | Type given |
 |---|---:|---:|---:|
-| Photos found online, kept out of development | 119 | 70.6% | 73.1% |
+| Photos found online, kept out of development | 119 | 71.4% | 73.9% |
 | KeyNet (real Schlage SC1, 512 px) | 368 | 99.7% | 99.7% |
 | Renders with true blanks (17 types, any tilt) | 298 | 73.2% | 89.9% |
 
-The online photos are what people post: video frames, listings and forum pictures, many of them tilted, small or blurred. They were read in the app itself, stamped codes included, and `v1.6.0` read 43.7% and 52.9% of them. They come from 65 sources, so the automatic figure could be anywhere from 60% to 80% (95% interval).
+The online photos are what people post: video frames, listings and forum pictures, many of them tilted, small or blurred. They were read in the app itself, stamped codes included, and `v1.6.0` read 43.7% and 52.1% of them. They come from 65 sources, so the automatic figure could be anywhere from 61% to 80% (95% interval).
 
-Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 23 of 26 cases, Rough estimates in 7 of 21. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 24 of 26 cases, Rough estimates in 7 of 21. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
 
 ## Run locally
 
