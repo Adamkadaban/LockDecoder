@@ -246,6 +246,19 @@ class Fitter:
         return best
 
 
+def placed(f, views, code):
+    """The view and alignment, among those the search tried, where a code fits best, and its error there."""
+    global _xsh
+    roots, best = f.roots[[int(np.argmin(np.abs(f.codes - c))) for c in code]], None
+    for view, seen in views:
+        _xsh = view.xsh if view.usual else 0.0
+        for p in dict.fromkeys(tuple(v[2]) for v in seen):
+            e = Fitter(f, view, p).solve(roots)[0]
+            if best is None or e < best[2]:
+                best = view, p, e
+    return best
+
+
 def describe(f: Fam, view, code, p):
     """What the interface shows of a reading: where the cuts sit in the view, their measured heights, and how much worse
     the edge fits with each cut one depth off."""
@@ -410,7 +423,7 @@ def _tip_views(f, top, bot, frame):
     return [(v[2], v[3]) for v in out]
 
 
-def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None, head=None, grooves=None, tail=None, ruler=None, front=True, table=False):
+def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None, head=None, grooves=None, tail=None, ruler=None, front=True, blur=None, stamps=(), table=False):
     """Readings of a traced blade edge, best first: the best code of every key type worth considering, or only of the type
     `fixed`.
 
@@ -418,14 +431,16 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
     head, grooves: probabilities of the maker from the key's head (head.py) and from the blade's grooves (calib.py).
     tail: (top, bot) of a crop further along a blade too long for the first one, for types whose cuts are placed from
     the tip. ruler: key coordinates (X, Y) of the traced edge, by calib.py. front: the key is seen from the front, with
-    the tip to the right when the cuts are up. table: keep every candidate (fit_rank.py).
+    the tip to the right when the cuts are up. blur: how blurred the cuts are to the reader (keyprofile.blur), for
+    certainty(). stamps: digits read on the head, [(digits, confidence)] (stamp_ocr.py).
+    table: keep every candidate (fit_rank.py).
     """
     import dpdecode as P
     import rank
     edge = {}
     for stop, (t, b) in (("shoulder", (top, bot)), ("tip", tail or (top, bot))):
         edge[stop] = (t, b, blade_frame(t, b))
-    fams, first = [f for f in (families or FAMILIES) if (f.id not in CLONES if fixed is None else f.id == fixed)], {}
+    fams, first = [f for f in (families or FAMILIES) if fixed is None or f.id == fixed], {}
     for f in fams:
         frame = edge[f.stop][2]
         view = None if frame is None else _usual_view(f, frame)
@@ -441,15 +456,22 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
 
     results = []
     ranked = sorted((f for f in fams if f.id in first), key=rough)
-    for f in ranked[:SHORTLIST] + [f for f in ranked[SHORTLIST:] if f.id in COMMON]:
+    listed = [f for f in ranked if fixed is not None or f.id not in CLONES]
+    listed = listed[:SHORTLIST] + [f for f in listed[SHORTLIST:] if f.id in COMMON]
+    names, cuts = {f.id for f in listed}, {len(s) for s, _ in stamps}
+    # The digits on the head can be the code of a type that did not make the list, or all but one digit of it if no listed
+    # type fits them and its edge.
+    for f in listed + [f for f in ranked if f.id not in names and (f.pins in cuts or f.pins - 1 in cuts)]:
+        if f.id not in names and f.pins not in cuts and any(r["stamped"] and r["family"] in names for r in results):
+            continue
         view, loose, coarse = first[f.id]
         t, b, frame = edge[f.stop]
         _prepare(f, px_per_bh, far_offset, loose)
         globals()["_xsh"] = view.xsh  # a type read from the tail crop has another shoulder than the types before it
         views = [(view, P.dp_search(f, view.h, view.xtip, view.xsh, coarse))] if coarse else []
         views += [(v, P.dp_search(f, v.h, v.xtip, 0.0, c, topn=2)) for v, c in _tip_views(f, t.copy(), b, frame)]
-        every = rank.codes(f, [v for v in views if v[1]], ruler, front, every=table)
-        if not every:
+        every = rank.codes(f, [v for v in views if v[1]], ruler, front, every=table, stamps=stamps)
+        if not every or f.id not in names and not every[0]["stamp"]:
             continue
         found, had = [], set()
         for v in every:  # each code once, where it scores best
@@ -465,8 +487,10 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
                  alt_codes=list(found[1]["code"]) if len(found) > 1 else None, alt_share=float(share[1]) if len(found) > 1 else 0.0,
                  **describe(f, best["view"], best["code"], best["at"]))
         r["type_features"] = rank.type_features(f, best, head, grooves)
-        r["at"] = best["view"], best["at"]
-        r["util"] = float(np.dot(r["type_features"], rank.TYPE_WEIGHTS))
+        r["at"], r["blur"] = (best["view"], best["at"]), blur
+        r["util"] = float(np.dot(r["type_features"], rank.TYPE_WEIGHTS)) + best["stamp"]
+        r["behind"] = best["behind"]
+        r["stamped"] = "".join(str(v % 10) for v in best["code"]) in {s for s, _ in stamps} and best["behind"] < rank.STAMP_AGREES
         if table:
             r["table"] = ([v["code"] for v in every], np.array([v["raw"] for v in every]), np.array([rank.type_features(f, v, head, grooves) for v in every]))
         results.append(r)
@@ -481,13 +505,37 @@ def probability(results):
     return float(results[0]["share"] * np.exp(u[0] - u.max()) / np.exp(u - u.max()).sum())
 
 
-# Tiers on the probability of the first reading, set by fit_rank.py on real photos from sources its weights had not
-# seen. Mirrored in web/src/lib/decode.ts.
-CONF_HIGH = 0.84
-CONF_MEDIUM = 0.55
+# A blurred edge is traced worse than the fit shows. How sure the first reading is follows from its probability and the blur
+# by a logistic model: (constant, weight of the probability's log-odds, weight of the blur relative to BLUR, a log). Set by
+# fit_rank.py on real photos from sources its weights had not seen, and so are the tiers. Mirrored in web/src/lib/decode.ts.
+CERTAINTY, BLUR = (0.08, 1.17, -1.51), 0.019
+CONF_HIGH = 0.89
+CONF_MEDIUM = 0.58
+
+
+def blurred(blur):
+    """How much more blurred than usual the cuts are (a log)."""
+    return np.log(np.maximum(blur or BLUR, 0.005) / BLUR)
+
+
+def sureness(p, blur):
+    """The two inputs of CERTAINTY."""
+    p = np.clip(p, 0.01, 0.99)
+    return np.log(p / (1 - p)), np.clip(blurred(blur), -1.0, 1.5)
+
+
+def certainty(results):
+    """How likely the first reading is right."""
+    if not results:
+        return 0.0
+    a, b, c = CERTAINTY
+    odds, soft = sureness(probability(results), results[0]["blur"])
+    return float(1 / (1 + np.exp(-(a + b * odds + c * soft))))
 
 
 def confidence(results):
-    """Tier for the top decode: "high", "medium" or "low"."""
-    p = probability(results)
-    return "high" if p >= CONF_HIGH else "medium" if p >= CONF_MEDIUM else "low"
+    """Tier for the top decode: "high", "medium" or "low". Digits on the head that outweighed the edge make it "medium" at most."""
+    import rank
+    p = certainty(results)
+    high = p >= CONF_HIGH and results[0]["behind"] < rank.STAMP_AGREES
+    return "high" if high else "medium" if p >= CONF_MEDIUM else "low"

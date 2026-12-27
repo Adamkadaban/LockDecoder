@@ -4,6 +4,7 @@
 import { CW, PX, XS } from './geometry';
 import type { Family, View } from './decode';
 import type { Geometry, Seen } from './dp';
+import type { StampCandidate } from './stamp';
 
 // Fitted by train/fit_rank.py, in the order of FEATURES and TYPE_FEATURES in rank.py.
 export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138];
@@ -40,6 +41,8 @@ type Align = [number, number, number]; // sx, dx, k
 
 export interface Candidate {
   codes: number[]; at: Align; view: View; z: number;
+  stamp: number; // evidence of the digits read on the head, part of z
+  behind: number; // how far the edge alone puts it behind the best code
 }
 
 const soft = (v: number, width: number) => Math.log1p((v / width) ** 2);
@@ -47,6 +50,48 @@ const soft = (v: number, width: number) => Math.log1p((v / width) ** 2);
 export function median(v: number[]): number {
   const s = v.slice().sort((a, b) => a - b), n = s.length;
   return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+// Digits read on the key's head, as measured on real photos (train/rank.py): how often a number with a digit per cut is the key's
+// code and how often one of another length is part of it; the least share of misread digits, which otherwise is what the text
+// reader's confidence lacks to 1; how often digits are missing at an end or one is added, and how often a code is stamped tip
+// first. Less evidence than STAMP_MIN does not count.
+/** The traced edge agrees with a stamped code that it puts less than this behind the best one. */
+export const STAMP_AGREES = 8;
+const STAMP_WHOLE = 0.7, STAMP_OTHER = 0.3, STAMP_ERROR = 0.01, STAMP_PART = 0.06, STAMP_BACK = 0.03, STAMP_MIN = 2;
+
+/** How much likelier the digits read on the head are if this code is stamped there than if they are some other number (a
+ * log); the best of `stamps` counts. */
+export function stampEvidence(codes: number[], stamps: StampCandidate[]): number {
+  const n = codes.length, code = codes.map((c) => c % 10), back = code.slice().reverse();
+  let best = 0;
+  for (const { digits, conf } of stamps) {
+    const extra = digits.length - n;
+    if (digits.length < 4 || extra > 1) continue;
+    const p = (extra ? STAMP_OTHER : STAMP_WHOLE) * Math.min(Math.max((conf - 0.45) / 0.45, 0.02), 1), wrong = Math.min(Math.max(1 - conf, STAMP_ERROR), 0.5);
+    const ways: [number[], number, number][] = extra ? [[code, 0, STAMP_PART], [code, -extra, STAMP_PART]] : [[code, 0, 1], [back, 0, STAMP_BACK]];
+    for (const [c, at, share] of ways) { // the digits start at cut `at` of c
+      let r = share;
+      for (let i = 0; i < digits.length; i++) if (at + i >= 0 && at + i < n) r *= +digits[i] === c[at + i] ? 10 * (1 - wrong) : (10 * wrong) / 9;
+      best = Math.max(best, Math.log1p((p / (1 - p)) * r));
+    }
+  }
+  return best >= STAMP_MIN ? best : 0;
+}
+
+/** The least a code of a type can score, as the traced edge may not be the key's at all: another key's, a shadow, on a wrong
+ * scale. That is the likelier the worse even the best code scores. */
+const edgeFloor = (f: Family, best: number) => best + Math.min(-0.56 * (best + 10), 3) - f.pins * Math.log(f.codes.length);
+
+/** The digits read on the head that are a whole code of a type, tip first too, or one with a digit added. Depth 10 is stamped
+ * as 0. */
+function stampedCodes(f: Family, stamps: StampCandidate[]): number[][] {
+  const depths = (d: string) => f.codes.filter((c) => c % 10 === +d), n = f.pins, whole = new Set<string>();
+  for (const { digits: s } of stamps) {
+    if (s.length === n) whole.add(s).add([...s].reverse().join(''));
+    else if (s.length === n + 1) whole.add(s.slice(0, n)).add(s.slice(-n));
+  }
+  return [...whole].flatMap((s) => [...s].reduce<number[][]>((codes, d) => codes.flatMap((c) => depths(d).map((v) => [...c, v])), [[]]));
 }
 
 interface Measured { m: number[]; act: Float64Array; xt: Float64Array; n: number; st: number[] }
@@ -171,12 +216,17 @@ function rulerDepth(f: Family, rows: { d: number; m: number[] }[], roots: number
   return [Math.min(6, Math.max(-6, at)), spread];
 }
 
-/** The candidate codes of one type over all views, each once, best first. */
-export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: { x: Float64Array; y: Float64Array } | null, front: boolean, geo: Geometry): Candidate[] {
+/** Where a code fits best among the views and alignments the search tried, and its error there (decode.ts placed). */
+export type Place = (codes: number[]) => { view: View; at: Align; err: number };
+
+/** The candidate codes of one type over all views, each once, best first. `stamps`: digits read on the head; those that are
+ * a whole code are candidates themselves. */
+export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: { x: Float64Array; y: Float64Array } | null, front: boolean, geo: Geometry,
+  stamps: StampCandidate[] = [], placed?: Place): Candidate[] {
   const W = WEIGHTS, centre = CENTRES[f.id.slice(0, 2)] ?? [0, 0, 0];
   const steps = ruler && f.stop !== 'tip' ? rulerHeights(f, ruler.x, ruler.y) : [];
   const all: (Candidate & { r: number[]; M: Measured })[] = [];
-  for (const { view, seen } of views) {
+  const add = (view: View, seen: Seen[], only?: string) => {
     const memo = new Map<string, Measured>();
     const at = (p: Align): Measured => {
       const key = p.join();
@@ -186,6 +236,7 @@ export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], rule
     };
     const miss = seen[Math.min(seen.length, SEEN) - 1].err;
     for (const c of candidates(f, seen, (p) => at(p).m)) {
+      if (only !== undefined && c.codes.join() !== only) continue;
       const k = c.at[2], M = at(c.at);
       const roots = c.codes.map((v) => f.roots[f.codes.indexOf(v)]);
       const js = M.m.map((_, j) => j).filter((j) => !isNaN(M.m[j]));
@@ -220,19 +271,30 @@ export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], rule
         const [deep, spread] = rulerDepth(f, steps, roots);
         u += W[5] * soft(spread, 0.2) + W[7] * soft(deep - centre[front ? 2 : 1], 0.4);
       }
-      all.push({ codes: c.codes, at: c.at, view, z: u, r: roots, M });
+      all.push({ codes: c.codes, at: c.at, view, z: u, stamp: stampEvidence(c.codes, stamps), behind: 0, r: roots, M });
     }
+  };
+  for (const { view, seen } of views) add(view, seen);
+  if (placed && views.length) for (const codes of stampedCodes(f, stamps)) {
+    const key = codes.join();
+    if (all.some((c) => c.codes.join() === key)) continue;
+    const { view, at, err } = placed(codes);
+    add(view, [{ err, codes, at }], key);
   }
   // The profile's misfit takes longest and only lowers a score: codes that have no chance go without.
   all.sort((p, q) => q.z - p.z);
   let best = -Infinity;
-  const out = new Map<string, Candidate>();
+  const kept: typeof all = [], out = new Map<string, Candidate>();
   for (const c of all) {
-    if (c.z < best - NEGLIGIBLE) break;
+    if (c.z < best - NEGLIGIBLE && !c.stamp) continue;
     c.z += W[3] * profile(f, c.r, c.M);
     best = Math.max(best, c.z);
-    const key = c.codes.join(), was = out.get(key);
-    if (!was || c.z > was.z) out.set(key, { codes: c.codes, at: c.at, view: c.view, z: c.z });
+    kept.push(c);
+  }
+  const floor = kept.some((c) => c.stamp) ? edgeFloor(f, best) : -Infinity;
+  for (const c of kept) {
+    const z = Math.max(c.z, floor) + Math.log1p(Math.exp(-Math.abs(c.z - floor))) + c.stamp, key = c.codes.join(), was = out.get(key);
+    if (!was || z > was.z) out.set(key, { codes: c.codes, at: c.at, view: c.view, z, stamp: c.stamp, behind: best - c.z });
   }
   return [...out.values()].sort((p, q) => q.z - p.z);
 }
@@ -263,7 +325,7 @@ function oneSide(f: Family, c: Candidate, geo: Geometry): number {
   return 10 * Math.max(0, 1 - r[r.length - 1]) * Math.min(Math.max(1 - ((top - start) * mr) / mm / 0.03, 0), 1);
 }
 
-/** Score of a type's best code against those of other types. */
+/** Score of a type's best code against those of other types, without the evidence of a stamp. */
 export function typeScore(f: Family, c: Candidate, head: number[] | null | undefined, grooves: number[] | null | undefined, geo: Geometry): number {
   const v = c.view, [sx, dx, k] = c.at;
   let far = 0, off = 0;
@@ -272,7 +334,7 @@ export function typeScore(f: Family, c: Candidate, head: number[] | null | undef
     const tip = v.xtip - dx; // the blade's length as it is, not as perspective shows it
     if (isFinite(tip)) far = tip / Math.max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail);
   }
-  const F = [c.z, soft(Math.max(far, 0), 0.2), soft(off, 0.05), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, makerScore(f, head), makerScore(f, grooves),
+  const F = [c.z - c.stamp, soft(Math.max(far, 0), 0.2), soft(off, 0.05), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, makerScore(f, head), makerScore(f, grooves),
     f.stop === 'tip' ? 0 : oneSide(f, c, geo)];
   return F.reduce((s, x, i) => s + x * TYPE_WEIGHTS[i], 0);
 }

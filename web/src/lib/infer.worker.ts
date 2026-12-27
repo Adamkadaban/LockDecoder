@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // Runs the full decode pipeline off the main thread.
 import * as ort from 'onnxruntime-web/webgpu';
-import { type Decode, type Edges, bladeHeights, edges, farFaceOffset, tipX } from './decode';
+import { type Decode, type Edges, bladeHeights, blurOf, edges, farFaceOffset, tipX } from './decode';
 import {
   type Affine, type Pt, CH, CW, LOC_SIZE, LOC_STRIDE, PX, XS, applyAffine, bhToCrop, cropAffine, invertAffine,
   letterboxAffine,
@@ -118,6 +118,9 @@ const VIEW_MS = 12_000;
 interface Located { pts: Pt[]; scores: number[] }
 /** One view's answer and its viewQuality. */
 type Viewed = Located & { q: number };
+
+/** A place in a photo that looks like a blade, and how much (viewQuality). */
+export type Place = { pts: Pt[]; q: number };
 
 /** Separate maxima of one probability map, best first: [score, x, y], sub-pixel, in heatmap pixels. */
 function heatPeaks(p: Float32Array, S: number): [number, number, number][] {
@@ -425,7 +428,7 @@ async function measure(img: RGBAImage, M: Affine, wantTail: boolean): Promise<Om
   const pxPerBh = PX * Math.min(Math.sqrt(Math.abs(M[0] * M[4] - M[1] * M[3])), READ_SCALE); // effective source px per blade height
   const head = await readHead(img, M), ruler = await readRuler(input, top, bot), tail = await readTail(img, M, top, bot, wantTail);
   const front = M[0] * M[4] - M[1] * M[3] > 0; // crops of the other side are mirrored
-  return { M, crop, prob, tail, edges: { top, bot, pxPerBh, farOffset, head, ...ruler, tail: tail?.edges, front } };
+  return { M, crop, prob, tail, edges: { top, bot, pxPerBh, farOffset, head, ...ruler, tail: tail?.edges, front, blur: blurOf(prob) } };
 }
 
 /** Digit strings stamped on the head, once their models have loaded. */
@@ -437,7 +440,7 @@ async function readStamp(img: RGBAImage, M: Affine): Promise<StampCandidate[]> {
 
 // The last photos, to read them again from another crop, where a key was found in them and what else was; a tapped key has
 // no alternatives.
-const photos = new Map<number, { img: RGBAImage; pts: Pt[]; views?: Viewed[]; tapped: boolean }>();
+const photos = new Map<number, { img: RGBAImage; pts: Pt[]; q: number; views?: Viewed[]; tapped: boolean }>();
 const PHOTOS_KEPT = 2;
 
 /** The crop for the final read of the blade at these landmarks. */
@@ -468,7 +471,7 @@ async function run(bmp: ImageBitmap, id: number, wantTail: boolean, focus?: Focu
       crop: { data: new Uint8ClampedArray(CW * CH * 4), width: CW, height: CH }, prob: new Float32Array(CW * CH),
       edges: { top: empty, bot: empty, front: true }, tail: null, decodes: [], timings: t, backend, found: false, stamp: [] };
   }
-  photos.set(id, { img, pts, views, tapped: !!focus });
+  photos.set(id, { img, pts, q: viewQuality({ pts, scores }), views, tapped: !!focus });
   while (photos.size > PHOTOS_KEPT) photos.delete(photos.keys().next().value!);
   stage('straighten');
   const M = await straighten(img, pts);
@@ -496,16 +499,16 @@ async function again(photo: number, M: Affine, place: { sb: Pt; sh: Pt; bt: Pt }
 // At most this many other places that look like a blade are read, if their viewQuality is above OTHER_QUALITY.
 const OTHERS = 4, OTHER_QUALITY = 0.2;
 
-/** Landmarks of other places in a photo that look like a blade, likeliest first (train/pipeline.py others). */
-async function others(photo: number): Promise<Pt[][]> {
+/** The place that was read, then the others in the photo that look like a blade, likeliest first (train/pipeline.py others). */
+async function places(photo: number): Promise<Place[]> {
   const p = photos.get(photo);
   if (!p || p.tapped) return [];
   p.views ??= await lookAround(p.img);
-  const out = [p.pts], far = (a: Pt[], b: Pt[]) => Math.max(...[0, 1, 2].map((i) => Math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1])));
+  const out: Place[] = [{ pts: p.pts, q: p.q }], far = (a: Pt[], b: Pt[]) => Math.max(...[0, 1, 2].map((i) => Math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1])));
   for (const v of p.views.slice().sort((a, b) => b.q - a.q)) {
-    if (v.q > OTHER_QUALITY && out.length <= OTHERS && out.every((w) => far(v.pts, w) > 0.2 * Math.hypot(w[0][0] - w[2][0], w[0][1] - w[2][1]))) out.push(v.pts);
+    if (v.q > OTHER_QUALITY && out.length <= OTHERS && out.every(({ pts: w }) => far(v.pts, w) > 0.2 * Math.hypot(w[0][0] - w[2][0], w[0][1] - w[2][1]))) out.push({ pts: v.pts, q: v.q });
   }
-  return out.slice(1);
+  return out;
 }
 
 /** The blade at these landmarks, read in full; null once the photo is gone. */
@@ -531,9 +534,9 @@ self.onmessage = async (e: MessageEvent) => {
     } else if (msg.type === 'again') {
       await ready;
       postMessage({ type: 'result', id: msg.id, result: await again(msg.photo, msg.M, msg.place, msg.wantTail) });
-    } else if (msg.type === 'others') {
+    } else if (msg.type === 'places') {
       await ready;
-      postMessage({ type: 'result', id: msg.id, result: await others(msg.photo) });
+      postMessage({ type: 'result', id: msg.id, result: await places(msg.photo) });
     } else if (msg.type === 'place') {
       await ready;
       postMessage({ type: 'result', id: msg.id, result: await readPlace(msg.photo, msg.pts, msg.wantTail) });

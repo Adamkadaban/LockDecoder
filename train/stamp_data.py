@@ -1,5 +1,5 @@
 """Head crops for the stamped-code reader: the key head in the canonical key frame (blade to the
-right, bitting edge up), never mirrored, from the pipeline's crop affine.
+right, bitting edge up), never mirrored, from the pipeline's crop affine, with even contrast.
 
 usage: python stamp_data.py OUT_DIR   (KeyNet: data/keynet/png, labels from data/keynet/meta.json)
 Writes OUT_DIR/{id}_{side}.png and OUT_DIR/labels.json ({name: {"code": str, "split": str}}; the
@@ -17,10 +17,11 @@ import pipeline as PL  # noqa: E402
 from common import PX, X0, Y1  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-# Head window in blade heights (bh): x from the shoulder (0) toward the bow, y up from the blade back.
-HX = (-2.7, 0.15)
-HY = (-1.05, 2.05)
-RES = 48  # px per bh
+# Head window in blade heights (bh): x from the shoulder (0) toward the bow, y up from the blade back. Wide enough for
+# padlock keys, whose head begins up to 1.4 bh before the shoulder.
+HX = (-3.7, 0.45)
+HY = (-1.45, 2.45)
+RES = 144  # px per bh
 
 
 def head_affine(M):
@@ -43,7 +44,19 @@ def head_crop(img, M):
     out = cv2.warpAffine(img, A, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
     if np.linalg.det(A[:, :2]) < 0:  # the canonical frame mirrors this view: undo it so text reads normally
         out = cv2.flip(out, 0)
-    return out
+    return even(out)
+
+
+def even(img):
+    """Grey levels relative to their surroundings: figures stamped into metal differ from it by little more than shading."""
+    def around(v, r):  # three box means, close to a Gaussian
+        for _ in range(3):
+            v = cv2.blur(v, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REPLICATE)
+        return v
+    g = np.dot(img.astype(np.float64), (0.114, 0.587, 0.299))
+    d = g - around(g, round(0.12 * RES))
+    q = np.clip(128 + 45 * d / (np.sqrt(np.maximum(around(d * d, round(0.2 * RES)), 0)) + 6), 0, 255)
+    return np.repeat(np.floor(q + 0.5).astype(np.uint8)[..., None], 3, 2)
 
 
 def main():

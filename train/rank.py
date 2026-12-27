@@ -16,6 +16,9 @@ other types (type_features). Both sets of weights are learned by fit_rank.py.
 
 Mirrored in web/src/lib/rank.ts.
 """
+import itertools
+import math
+
 import numpy as np
 
 import decode as D
@@ -138,6 +141,52 @@ def candidates(f, seen, heights):
     return out
 
 
+# Digits read on the key's head (stamp_ocr.py), as measured on real photos: how often a number with a digit per cut is the
+# key's code (a little below the 9 in 10 of photos posted online) and how often one of another length is part of it; the
+# least share of misread digits, which otherwise is what the text reader's confidence lacks to 1; how often digits are
+# missing at an end (worn, hidden, out of the picture) or one is added, and how often a code is stamped tip first. Less
+# evidence than STAMP_MIN does not count.
+STAMP_WHOLE, STAMP_OTHER, STAMP_ERROR, STAMP_PART, STAMP_BACK, STAMP_MIN = 0.7, 0.3, 0.01, 0.06, 0.03, 2.0
+STAMP_AGREES = 8.0  # the traced edge agrees with a stamped code that it puts less than this behind the best one
+
+
+def stamp_evidence(code, stamps):
+    """How much likelier the digits read on the head are if this code is stamped there than if they are some other number (a
+    log). `stamps`: [(digits, confidence)], of which the best counts. The whole code of a 5-pin key is worth up to 12, with
+    one digit wrong or missing 5 to 7."""
+    n, best, code = len(code), 0.0, [v % 10 for v in code]
+    for digits, conf in stamps:
+        extra = len(digits) - n
+        if len(digits) < 4 or extra > 1:
+            continue
+        p = (STAMP_OTHER if extra else STAMP_WHOLE) * min(max((conf - 0.45) / 0.45, 0.02), 1.0)
+        wrong = min(max(1 - conf, STAMP_ERROR), 0.5)
+        ways = [(code, at, STAMP_PART) for at in (0, -extra)] if extra else [(code, 0, 1.0), (code[::-1], 0, STAMP_BACK)]
+        for c, at, r in ways:  # the digits start at cut `at` of c
+            for i, d in enumerate(digits):
+                if 0 <= at + i < n:
+                    r *= 10 * (1 - wrong) if int(d) == c[at + i] else 10 * wrong / 9
+            best = max(best, math.log1p(p / (1 - p) * r))
+    return best if best >= STAMP_MIN else 0.0
+
+
+def edge_floor(f, best):
+    """The least a code can score, as the traced edge may not be the key's at all: another key's, a shadow, on a wrong scale.
+    That is the likelier the worse even the best code scores (on the development photos 1 in 100 above -3, every other
+    one below -10)."""
+    return best + min(-0.56 * (best + 10), 3.0) - f.pins * math.log(len(f.codes))
+
+
+def stamped_codes(f, stamps):
+    """The digits read on the head that are a whole code of type f, tip first too, or one with a digit added. Depth 10 is
+    stamped as 0."""
+    known, n = {}, f.pins
+    for c in f.codes:
+        known.setdefault(str(int(c) % 10), []).append(int(c))
+    whole = dict.fromkeys(v for s, _ in stamps if n <= len(s) <= n + 1 for v in ((s, s[::-1]) if len(s) == n else (s[:n], s[-n:])))
+    return [c for s in whole for c in itertools.product(*(known.get(d, ()) for d in s))]
+
+
 RULERS = ("height", "ruler")
 
 
@@ -222,20 +271,31 @@ def centres(maker, front, table=None):
     return np.array([height, ruler[bool(front)]])
 
 
-def codes(f, views, ruler=None, front=True, every=False):
+def codes(f, views, ruler=None, front=True, every=False, stamps=()):
     """The candidate codes of one type over all `views` [(view, seen)], best first: a list of dicts with code, score z,
-    view, alignment and measurements. A code comes back once for every view it was seen in; its first entry counts.
-    `ruler`: key coordinates (X, Y) of the traced edge. `front`: the side of the key in the photo. `every`: also the codes
-    that have no chance (fit_rank.py)."""
+    view, alignment, measurements, the evidence of a stamped code, and how far the edge alone puts it behind the best code.
+    A code comes back once for every view it was seen in; its first entry counts. `ruler`: key coordinates (X, Y) of the
+    traced edge. `front`: the side of the key in the photo. `every`: also the codes that have no chance (fit_rank.py).
+    `stamps`: digits read on the head (stamp_evidence); they are candidates themselves."""
     C, P, V, F, misfit = [], [], [], [], []
-    for view, seen in views:
+
+    def add(view, seen, only=None):
         D._xsh = view.xsh if view.usual else 0.0
         c, p, x, m = measurements(f, view, seen)
-        C += c
-        P += p
-        V += [view] * len(c)
+        if only is not None:
+            i = [i for i, v in enumerate(c) if v == only]
+            c, p, x, m = [c[j] for j in i], [p[j] for j in i], x[i], [m[j] for j in i]
+        C.extend(c)
+        P.extend(p)
+        V.extend([view] * len(c))
         F.append(x)
-        misfit += m
+        misfit.extend(m)
+    for view, seen in views:
+        add(view, seen)
+    for c in stamped_codes(f, stamps):
+        if c not in C and views:
+            view, at, e = D.placed(f, views, c)
+            add(view, [(e, list(c), at)], c)
     if not C:
         return []
     raw = np.concatenate(F)
@@ -244,16 +304,20 @@ def codes(f, views, ruler=None, front=True, every=False):
         if d is not None:
             raw[:, 7], raw[:, 5] = d[0], soft(d[1], 0.2)
     z = np.dot(terms(raw, centres(f.id[:2], front)), WEIGHTS)  # without the profile's misfit, which can only lower it
+    stamp = np.array([stamp_evidence(c, stamps) for c in C]) if stamps else np.zeros(len(C))
     best, out = -np.inf, []
     for i in np.argsort(-z, kind="stable"):
-        if z[i] < best - NEGLIGIBLE and not every:
-            break
+        if z[i] < best - NEGLIGIBLE and not every and not stamp[i]:
+            continue
         raw[i, 3] = _profile(*misfit[i])
         z[i] += WEIGHTS[3] * raw[i, 3]
         best = max(best, z[i])
         out.append(i)
+    behind = best - z
+    if stamp.any():
+        z = np.logaddexp(z, edge_floor(f, best)) + stamp
     out.sort(key=lambda i: -z[i])
-    return [dict(code=C[i], z=float(z[i]), view=V[i], at=P[i], raw=raw[i]) for i in out]
+    return [dict(code=C[i], z=float(z[i]), stamp=float(stamp[i]), behind=float(behind[i]), view=V[i], at=P[i], raw=raw[i]) for i in out]
 
 
 def maker(f, p):
@@ -288,5 +352,5 @@ def type_features(f, best, head=None, grooves=None):
         if np.isfinite(v.xtip):  # the blade's length as it is, not as perspective shows it
             tip = v.xtip - dx
             far = tip / max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail)
-    return np.array([best["z"], soft(max(far, 0), 0.2), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
+    return np.array([best["z"] - best["stamp"], soft(max(far, 0), 0.2), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
                      0.0 if f.stop == "tip" else one_side(f, best)])

@@ -39,6 +39,16 @@ def edges(prob, thr=0.5):
     return top, bot
 
 
+def blur(prob):
+    """How blurred the cuts are to the reader: the height (bh) over which the outline fades from .85 to .15, on average."""
+    p = np.asarray(prob, np.float32)
+    above = p >= 0.5
+    first, rows, x = above.argmax(0), np.arange(CH)[:, None], col_x(np.arange(CW))
+    fade = ((p > 0.15) & (p < 0.85) & (rows >= first - 60) & (rows < first + 40)).sum(0)
+    cuts = above.any(0) & (x > 0.35) & (x < 2.4)
+    return float(fade[cuts].mean() / PX) if cuts.any() else np.nan
+
+
 def root_heights(top, bot, stations, flat_bh, use_bottom=True):
     """Measured root height (bh, relative to the blade back) at each station x (bh)."""
     out = []

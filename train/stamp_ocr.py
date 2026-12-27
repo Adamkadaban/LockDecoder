@@ -1,9 +1,8 @@
 """Stamped-code candidates from a key head crop with an off-the-shelf OCR (RapidOCR, PP-OCR ONNX).
 
 usage: python stamp_ocr.py HEAD_DIR OUT.json  (run with the OCR environment's python)
-For every head crop, reads text in four orientations and keeps digit strings of 4 to 7 digits with
-the recogniser's confidence. Nothing here knows the key type; candidates are checked against the
-traced edge by stamp_check.py.
+For every head crop (stamp_data.py), reads text in four orientations and keeps digit strings of 4 to 7 digits with the
+recogniser's confidence. Nothing here knows the key type; the decoder weighs them against the traced edge (rank.py).
 """
 import json
 import re
@@ -17,10 +16,9 @@ ROTATIONS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2
 
 
 def candidates(ocr, img):
-    big = cv2.resize(img, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
     out = {}
     for deg, rot in ROTATIONS.items():
-        res, _ = ocr(big if rot is None else cv2.rotate(big, rot))
+        res, _ = ocr(img if rot is None else cv2.rotate(img, rot))
         for _, text, conf in res or []:
             for run in re.findall(r"\d{4,7}", re.sub(r"\s", "", text)):
                 if conf > out.get(run, 0.0):

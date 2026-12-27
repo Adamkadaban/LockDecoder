@@ -13,8 +13,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import letterbox_image, CH, CW, LOC_SIZE, LOC_STRIDE, PX, X0, Y1, crop_affine, letterbox_affine, to_tensor, warp_crop  # noqa
-from decode import FAMILIES, XS, blade_frame, decode, probability, tilt_from_faces, tip_x  # noqa
-from keyprofile import edges  # noqa
+from decode import FAMILIES, XS, blade_frame, blurred, decode, probability, tilt_from_faces, tip_x  # noqa
+from keyprofile import blur, edges  # noqa
 from models import Locator, UNet, load_locator, load_reader  # noqa
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,8 +44,9 @@ AGAIN_SIZE, AGAIN_SHOULDER = 0.09, 0.16
 MIN_LANDMARK_SCORE = 0.52  # locator peak score below this: no key blade in the photo
 # A reading less likely than DOUBT may come from the wrong place: overlapping keys, a padlock's shackle, a box's edge. Up to
 # OTHERS other places that look like a blade are then read as well, and the one that scores best is taken if it leads by
-# OTHER_LEAD (a log-probability).
-DOUBT, OTHERS, OTHER_LEAD = 0.6, 4, 3.0
+# OTHER_LEAD (a log-probability). A place scores what its reading does, less OTHER_BLUR for every unit its edge is blurred (what
+# is no key has no sharp edge), plus OTHER_LIKE times its view_quality.
+DOUBT, OTHERS, OTHER_LEAD, OTHER_BLUR, OTHER_LIKE = 0.6, 4, 3.0, 2.0, 6.0
 OTHER_QUALITY = 0.2  # view_quality of a place worth reading
 
 
@@ -149,7 +150,7 @@ def placed_by(M, top, bot, r):
 
 
 # What decode() is given of a read photo, and what a cache of read photos keeps (evaluate.py --out).
-MEASURED = ("top", "bot", "px_per_bh", "far_offset", "head", "grooves", "ruler", "tail", "front")
+MEASURED = ("top", "bot", "px_per_bh", "far_offset", "blur", "head", "grooves", "ruler", "tail", "front")
 
 
 def seen_from_front(M):
@@ -170,7 +171,7 @@ def save_cache(path, out, truth, family):
 def cached(z):
     """decode()'s arguments from a cached photo."""
     d = {k: z[k] for k in MEASURED if k in z}
-    for k in ("px_per_bh", "far_offset"):
+    for k in ("px_per_bh", "far_offset", "blur"):
         if k in d:
             d[k] = float(d[k])
     if "ruler" in d:
@@ -268,11 +269,11 @@ class Pipeline:
 
     @staticmethod
     def others(views, lm):
-        """Landmarks of up to OTHERS more places that look like a blade, likeliest first."""
-        out = [lm]
+        """[(quality, landmarks)] of up to OTHERS more places that look like a blade, likeliest first."""
+        out = [(0, lm)]
         for q, v, _ in sorted(views, key=lambda v: -v[0]):
-            if q > OTHER_QUALITY and len(out) <= OTHERS and all(np.linalg.norm(v[:3] - w[:3], axis=1).max() > 0.2 * np.linalg.norm(w[0] - w[2]) for w in out):
-                out.append(v)
+            if q > OTHER_QUALITY and len(out) <= OTHERS and all(np.linalg.norm(v[:3] - w[:3], axis=1).max() > 0.2 * np.linalg.norm(w[0] - w[2]) for _, w in out):
+                out.append((q, v))
         return out[1:]
 
     @torch.no_grad()
@@ -358,7 +359,7 @@ class Pipeline:
         crop, prob = self.read(img, M, TARGET, tta=TTA_FINAL or ())
         top, bot = inside(img, M, *edges(prob))
         out = dict(M=M, crop=crop, prob=prob, top=top, bot=bot, far_offset=self.far_offset(top, bot), far=None if self.far is None else edges(self.far),
-                   px_per_bh=PX * min(float(np.sqrt(abs(np.linalg.det(M[:, :2])))), TARGET), head=None, grooves=None, ruler=None, front=seen_from_front(M))
+                   px_per_bh=PX * min(float(np.sqrt(abs(np.linalg.det(M[:, :2])))), TARGET), blur=blur(prob), head=None, grooves=None, ruler=None, front=seen_from_front(M))
         if self.head is not None:
             from head import head_crop, probs
             out["head"] = probs(self.head, [head_crop(img, M)], self.device)[0]
@@ -400,11 +401,13 @@ class Pipeline:
                         prob=np.zeros((CH, CW), np.float32), top=empty, bot=empty, results=[])
         out = yield from self._full(img, lm, family)
         if probability(out["results"]) < DOUBT:
-            first = out["results"][0]["util"] + OTHER_LEAD if out["results"] else -np.inf
-            for place in self.others(views or self.views(img), lm):
+            def worth(o, quality):
+                return o["results"][0]["util"] - OTHER_BLUR * max(blurred(o["blur"]), 0) + OTHER_LIKE * quality if o["results"] else -np.inf
+            best = worth(out, view_quality(lm, score)) + OTHER_LEAD
+            for quality, place in self.others(views or self.views(img), lm):
                 other = yield from self._full(img, place, family)
-                if other["results"] and other["results"][0]["util"] > first:
-                    out, first = other, other["results"][0]["util"]
+                if worth(other, quality) > best:
+                    out, best = other, worth(other, quality)
         return dict(out, scores=score)
 
     def run(self, img, family=None):

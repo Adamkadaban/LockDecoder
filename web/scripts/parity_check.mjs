@@ -23,7 +23,7 @@ try {
     ms += t.ms_auto;
     if (c.py_auto[0] && t.auto[0]) util = Math.max(util, Math.abs(c.py_auto[0][2] - t.auto[0][2]));
     const ok = one(c.py_auto[0]) === one(t.auto[0]) && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null)
-      && JSON.stringify(c.py_alt ?? null) === JSON.stringify(t.alt ?? null) && c.py_tier === t.tier && Math.abs(c.py_p - t.p) < 0.01
+      && JSON.stringify(c.py_alt ?? null) === JSON.stringify(t.alt ?? null) && c.py_tier === t.tier && c.py_stamped.join() === t.stamped.join() && Math.abs(c.py_p - t.p) < 0.01
       && far(c.py_stations, t.stations) < 1e-6 && far(c.py_margins, t.margins) < 1e-4;
     if (!ok) {
       bad++;
@@ -32,7 +32,7 @@ try {
         'stations', far(c.py_stations, t.stations).toExponential(1), 'margins', far(c.py_margins, t.margins).toExponential(1));
     }
   }
-  console.log(py.length - bad, 'of', py.length, 'cases agree (automatic and type-given reading, runner-up, tier, probability, cut positions and margins);',
+  console.log(py.length - bad, 'of', py.length, 'cases agree (automatic and type-given reading, runner-up, stamp, tier, probability, cut positions and margins);',
     'largest score difference', util.toExponential(1) + ';', Math.round(ms / py.length), 'ms per automatic reading on one thread');
   process.exitCode = bad ? 1 : 0;
 } finally {

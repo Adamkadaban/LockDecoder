@@ -2,7 +2,8 @@
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
 import { type DpResult, type Seen, TOPS, TOP_PRIOR, dpCoarse, dpSearch, dpTry, setACenter, setNoPlateau } from './dp';
-import { type Candidate, makerScore, rankCodes, typeScore } from './rank';
+import { type Candidate, type Place, STAMP_AGREES, makerScore, rankCodes, typeScore } from './rank';
+import type { StampCandidate } from './stamp';
 
 export interface Family {
   id: string; name: string; brand: string; pins: number; stop: 'shoulder' | 'tip';
@@ -30,6 +31,7 @@ export interface Edges {
   tail?: { top: Float64Array; bot: Float64Array } | null; // a crop further along a blade too long for the first
   ruler?: { x: Float64Array; y: Float64Array } | null; // key coordinates of the traced edge (ruler.ts)
   front: boolean; // the key is seen from the front, with the tip to the right when the cuts are up
+  blur?: number; // how blurred the cuts are to the reader (blurOf)
 }
 
 /** Best reading of one key type. */
@@ -44,7 +46,10 @@ export interface Decode {
   shift: number; scale: number; // the view: crop x = shift + scale * x
   unit: number; // crop units per blade height
   line: [number, number]; // the blade's back in the crop, y = a x + b
-  stamped?: boolean; // the code stamped on the head was read and agrees with the traced edge
+  stamp: number; // evidence of the digits read on the head for this code, part of util
+  stamped: boolean; // those digits are this very code, and the edge agrees with it
+  behind: number; // how far the edge alone puts it behind the best code of the type
+  blur?: number; // how blurred the cuts were to the reader
 }
 
 // Decoder settings shared with train/decode.py (see comments there).
@@ -143,6 +148,20 @@ export function edges(prob: Float32Array, thr = 0.5): { top: Float64Array; bot: 
     bot[u] = Y1 - (vb + 0.5) / PX;
   }
   return { top, bot };
+}
+
+/** How blurred the cuts are to the reader: the height (bh) over which the outline fades from .85 to .15, on average. */
+export function blurOf(prob: Float32Array): number {
+  let sum = 0, n = 0;
+  for (let u = 0; u < CW; u++) {
+    if (!(XS[u] > 0.35 && XS[u] < 2.4)) continue;
+    let first = 0;
+    while (first < CH && prob[first * CW + u] < 0.5) first++;
+    if (first === CH) continue;
+    n++;
+    for (let v = Math.max(first - 60, 0); v < Math.min(first + 40, CH); v++) if (prob[v * CW + u] > 0.15 && prob[v * CW + u] < 0.85) sum++;
+  }
+  return n ? sum / n / PX : NaN;
 }
 
 function backLine(top: Float64Array, bot: Float64Array): [number, number] | null {
@@ -402,37 +421,52 @@ export function shortlist(errors: { id: string; err: number }[], e: Edges): stri
   return ranked.filter((id, i) => i < SHORTLIST || COMMON.includes(id));
 }
 
-// How far below the best code of its type (a log-probability) one stamped on the head may score and still be taken: a key
-// that reads one step off throughout costs about 4, a misread digit 10 and more. Some 25 codes come this close, so that
-// digits which are no bitting pass once in thousands (train/stamp_check.py).
-const STAMP_SLACK = 8;
-
-/** The best reading of one key type; with `stamp`, a code read on the head is taken if the edge does not speak against it. */
-export function decodeType(f: Family, e: Edges, stamp: string[] = [], store?: Store): Decode | null {
+/** The best reading of one key type. `stamps`: digits read on the head, which are evidence for the codes they agree with. */
+export function decodeType(f: Family, e: Edges, stamps: StampCandidate[] = [], store?: Store): Decode | null {
   const a = first(f, e, store);
   if (!a) return null;
   prepare(f, e, a.loose);
   const views: { view: View; seen: Seen[] }[] = [];
   if (a.coarse.length) views.push({ view: a.view, seen: dpSearch(f, a.view.h, a.view.xtip, a.view.xsh, GEOM, a.coarse) });
   for (const t of tipViews(f, e, a)) views.push({ view: t.view, seen: dpSearch(f, t.view.h, t.view.xtip, 0, GEOM, t.coarse, 2) });
-  const found = rankCodes(f, views.filter((v) => v.seen.length), e.ruler ?? null, e.front, GEOM);
+  const used = views.filter((v) => v.seen.length);
+  const placed: Place = (codes) => {
+    const roots = codes.map((c) => f.roots[f.codes.indexOf(c)]);
+    let best = { view: used[0].view, at: used[0].seen[0].at, err: Infinity };
+    for (const { view, seen } of used) for (const at of new Map(seen.map((s) => [s.at.join(), s.at])).values()) {
+      const err = new Fitter(f, view, at).solve(roots).e;
+      if (err < best.err) best = { view, at, err };
+    }
+    return best;
+  };
+  const found = rankCodes(f, used, e.ruler ?? null, e.front, GEOM, stamps, placed);
   if (!found.length) return null;
   prepare(f, e, a.loose);
   let sum = 0;
   for (const c of found) sum += Math.exp(c.z - found[0].z);
-  const [best, next] = found, on = found.find((c) => c.z > best.z - STAMP_SLACK && stamp.includes(c.codes.join(''))), c = on ?? best;
+  const [best, next] = found, digits = best.codes.map((c) => c % 10).join('');
   return {
-    family: f.id, name: f.name, brand: f.brand, status: f.status, codes: c.codes, share: on ? 1 : 1 / sum, stamped: !!on,
-    altCodes: on ? undefined : next?.codes, altShare: on || !next ? 0 : Math.exp(next.z - best.z) / sum, util: typeScore(f, c, e.head, e.grooves, GEOM),
-    line: a.line, ...new Fitter(f, c.view, c.at).describe(c.codes),
+    family: f.id, name: f.name, brand: f.brand, status: f.status, codes: best.codes, share: 1 / sum,
+    stamp: best.stamp, behind: best.behind, stamped: best.behind < STAMP_AGREES && stamps.some((s) => s.digits === digits),
+    altCodes: next?.codes, altShare: next ? Math.exp(next.z - best.z) / sum : 0, util: typeScore(f, best, e.head, e.grooves, GEOM) + best.stamp,
+    line: a.line, blur: e.blur, ...new Fitter(f, best.view, best.at).describe(best.codes),
   };
 }
 
+/** The types off the shortlist whose code the digits read on the head may be, or all but one digit of it if no listed type fits
+ * them and its edge. */
+export function stampTypes(ids: string[], listed: Decode[], stamps: StampCandidate[]): string[] {
+  const cuts = new Set(stamps.map((s) => s.digits.length)), fits = listed.some((r) => r.stamped);
+  const may = (pins: number) => cuts.has(pins) || (!fits && cuts.has(pins - 1));
+  return ids.filter((id) => may(familyById(id)!.pins) && !listed.some((r) => r.family === id));
+}
+
 /** Readings of a traced edge, best first: of every type on the shortlist, or only of type `fixed`. */
-export function decode(e: Edges, fixed?: string, stamp: string[] = []): Decode[] {
-  const store: Store = new Map(), fams = FAMILIES.filter((f) => !fixed || f.id === fixed);
-  const ids = fixed ? fams.map((f) => f.id) : shortlist(fams.map((f) => ({ id: f.id, err: coarseError(f, e, store) })), e);
-  return ids.map((id) => decodeType(familyById(id)!, e, stamp, store)).filter((r): r is Decode => r !== null).sort((p, q) => q.util - p.util);
+export function decode(e: Edges, fixed?: string, stamps: StampCandidate[] = []): Decode[] {
+  const store: Store = new Map(), fams = FAMILIES.filter((f) => !fixed || f.id === fixed).map((f) => f.id);
+  const read = (ids: string[]) => ids.map((id) => decodeType(familyById(id)!, e, stamps, store)).filter((r): r is Decode => r !== null);
+  const listed = read(fixed ? fams : shortlist(fams.map((id) => ({ id, err: coarseError(familyById(id)!, e, store) })), e));
+  return [...listed, ...read(stampTypes(fams, listed, stamps)).filter((r) => r.stamp > 0)].sort((p, q) => q.util - p.util);
 }
 
 /** Probability of the first reading: of its key type among those considered, times its code's among the type's. */
@@ -503,15 +537,31 @@ export function shoulderCropX(d: Decode): number {
 
 export type Tier = 'high' | 'medium' | 'low';
 
-// Tiers on the probability of the first decode, set by train/fit_rank.py; mirrors decode.py.
-const CONF_HIGH = 0.84;
-const CONF_MEDIUM = 0.55;
+// How sure the first reading is follows from its probability and the blur by a logistic model: a blurred edge is traced worse
+// than the fit shows. Set by train/fit_rank.py, and so are the tiers; mirrors decode.py.
+const CERTAINTY = [0.08, 1.17, -1.51], BLUR = 0.019;
+const CONF_HIGH = 0.89;
+const CONF_MEDIUM = 0.58;
+
+/** How much more blurred than usual the cuts are (a log). */
+export const blurred = (blur?: number): number => Math.log(Math.max(blur || BLUR, 0.005) / BLUR);
+
+/** How likely the first reading is right, given its probability. */
+export function certainty(results: Decode[], p = probability(results)): number {
+  if (!results.length) return 0;
+  const q = Math.min(Math.max(p, 0.01), 0.99), soft = Math.min(Math.max(blurred(results[0].blur), -1), 1.5);
+  return 1 / (1 + Math.exp(-(CERTAINTY[0] + CERTAINTY[1] * Math.log(q / (1 - q)) + CERTAINTY[2] * soft)));
+}
 
 const tierOf = (p: number): Tier => (p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM ? 'medium' : 'low');
 
-/** Confidence tier; mirrors confidence() in train/decode.py. */
+/** The digits on the head decided a reading that the traced edge speaks against. */
+export const againstEdge = (d: Decode) => d.behind >= STAMP_AGREES;
+
+/** Confidence tier, "medium" at most for a reading against the edge; mirrors confidence() in train/decode.py. */
 export function confidence(results: Decode[]): Tier {
-  return tierOf(probability(results));
+  const t = tierOf(certainty(results));
+  return t === 'high' && againstEdge(results[0]) ? 'medium' : t;
 }
 
 /** True when the runner-up code is what holds the tier down, as the top result would rank higher without it, and is at
@@ -520,5 +570,5 @@ export function altLimits(results: Decode[]): boolean {
   const r = results[0];
   if (!r?.altCodes || 2 * r.altShare < r.share) return false;
   const p = probability(results), rank: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
-  return rank[tierOf(p / (1 - (p * r.altShare) / r.share))] > rank[tierOf(p)];
+  return rank[tierOf(certainty(results, p / (1 - (p * r.altShare) / r.share)))] > rank[tierOf(certainty(results, p))];
 }

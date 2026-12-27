@@ -1,7 +1,7 @@
 // Stamped-code reader: many factory and precut keys carry their bitting stamped on the head. This
 // finds digit strings on the key head with PP-OCRv4 (Apache-2.0; the models RapidOCR ships), as
-// train/stamp_ocr.py does. Candidates are only used when they agree with the traced edge
-// (decode.ts checkStamp), so a misread never overrides the measurement.
+// train/stamp_ocr.py does. They are evidence for the codes they agree with (rank.ts stampEvidence),
+// next to the traced edge, so that a misread or an unrelated number does not override the measurement.
 import * as ort from 'onnxruntime-web/webgpu';
 import { type Affine, PX, X0, Y1 } from './geometry';
 import { type RGBAImage, shrink, warpInverse } from './image';
@@ -9,7 +9,7 @@ import { createSession, runSession } from './ortQueue';
 
 // Head window in blade heights: x from the shoulder (0) toward the bow, y up from the blade back
 // (train/stamp_data.py HX, HY, RES).
-const HX = [-2.7, 0.15], HY = [-1.05, 2.05], RES = 48;
+const HX = [-3.7, 0.45], HY = [-1.45, 2.45], RES = 144;
 // Window of the head recogniser (train/head.py HX, HY, RES).
 export const HEAD_VIEW = { x: [-3.3, 0.2], y: [-1.25, 2.25], res: 64 };
 // Model indices of the digits in the PP-OCRv4 recogniser's character table (index 0 is the CTC blank).
@@ -41,6 +41,41 @@ export function headCrop(img: RGBAImage, M: Affine, { x: HX, y: HY, res: RES } =
   const out = warpInverse(src, A, w, h);
   if (det < 0) flipRows(out);
   return out;
+}
+
+/** Three box means of radius r with the border repeated, close to a Gaussian. */
+function around(v: Float64Array, w: number, h: number, r: number): Float64Array {
+  const pass = (src: Float64Array, n: number, step: number, lines: number, next: number) => {
+    const out = new Float64Array(src.length), d = 2 * r + 1;
+    for (let l = 0; l < lines; l++) {
+      const o = l * next, last = o + (n - 1) * step;
+      let sum = 0;
+      for (let i = -r; i <= r; i++) sum += src[o + Math.min(Math.max(i, 0), n - 1) * step];
+      for (let i = 0; i < n; i++) {
+        out[o + i * step] = sum / d;
+        sum += (i + r + 1 < n ? src[o + (i + r + 1) * step] : src[last]) - (i - r >= 0 ? src[o + (i - r) * step] : src[o]);
+      }
+    }
+    return out;
+  };
+  for (let k = 0; k < 3; k++) v = pass(pass(v, w, 1, h, w), h, w, w, 1);
+  return v;
+}
+
+/** Grey levels relative to their surroundings (train/stamp_data.py even): figures stamped into metal differ from it by
+ * little more than shading. */
+export function even(im: RGBAImage): RGBAImage {
+  const { data, width: w, height: h } = im, n = w * h, g = new Float64Array(n);
+  for (let i = 0; i < n; i++) g[i] = 0.299 * data[4 * i] + 0.587 * data[4 * i + 1] + 0.114 * data[4 * i + 2];
+  const mean = around(g, w, h, Math.round(0.12 * RES));
+  for (let i = 0; i < n; i++) g[i] -= mean[i];
+  const power = around(g.map((v) => v * v), w, h, Math.round(0.2 * RES)), out = new Uint8ClampedArray(4 * n);
+  for (let i = 0; i < n; i++) {
+    const v = Math.floor(Math.min(255, Math.max(0, 128 + (45 * g[i]) / (Math.sqrt(Math.max(power[i], 0)) + 6))) + 0.5);
+    out[4 * i] = out[4 * i + 1] = out[4 * i + 2] = v;
+    out[4 * i + 3] = 255;
+  }
+  return { data: out, width: w, height: h };
 }
 
 function flipRows(im: RGBAImage) {
@@ -205,10 +240,10 @@ export class StampReader {
 
   /** Digit strings of 4 to 7 digits read on the head, highest confidence first. */
   async read(head: RGBAImage): Promise<StampCandidate[]> {
-    const big = toCanvas(head);
+    const flat = toCanvas(even(head));
     const found = new Map<string, number>();
     for (const rot of [0, 90, 180, 270]) {
-      const img = resample(big, head.width * 3, head.height * 3, rot);
+      const img = resample(flat, head.width, head.height, rot);
       const r = Math.max(1, DET_MIN_SIDE / Math.min(img.width, img.height));
       const W = Math.max(32, Math.round((img.width * r) / 32) * 32), H = Math.max(32, Math.round((img.height * r) / 32) * 32);
       const inp = resample(toCanvas(img), W, H);

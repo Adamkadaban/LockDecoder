@@ -1,5 +1,5 @@
 """Learn rank.py's numbers from labelled photos: the rulers' offsets per maker, the weights that choose a code within a
-key type, and those that choose the type.
+key type, those that choose the type, and how sure a reading is (decode.certainty).
 
 usage: python fit_rank.py tables OUT.pkl CACHE_DIR... [--given] [--procs N]     measurements of cached edges
        python fit_rank.py fit GIVEN.pkl[+AUTO.pkl] [WEIGHT:MORE.pkl...] [--clean GIVEN.pkl] [--test GIVEN.pkl[+AUTO.pkl]...]
@@ -50,7 +50,8 @@ def one(a):
     types = {r["family"]: r["table"] for r in R}
     if family not in types and not given:  # not on the shortlist: still needed to learn codes from
         types.update({r["family"]: (*r["table"], "unlisted") for r in D.decode(**cached(z), fixed=family, table=True)})
-    return dict(name=Path(path).stem, family=family, truth=tuple(int(v) for v in z["truth"]), types=types, front=seen_from_front(z["M"]))
+    return dict(name=Path(path).stem, family=family, truth=tuple(int(v) for v in z["truth"]), types=types, front=seen_from_front(z["M"]),
+                blur=float(z["blur"]) if "blur" in z else D.BLUR)
 
 
 def offsets(T, clean=()):
@@ -176,13 +177,24 @@ def learn(T, more, clean=()):
     return M, centres, b, fit_types([(t["auto"], t["w"]) for t in T], b, centres)
 
 
+def sure(b, p, blur):
+    """decode.certainty() of many readings."""
+    odds, soft = np.array([D.sureness(*v) for v in zip(p, blur)]).T
+    return 1 / (1 + np.exp(-(b[0] + b[1] * odds + b[2] * soft)))
+
+
+def fit_certainty(p, blur, ok):
+    from scipy.optimize import minimize
+    return minimize(lambda b: -np.log(np.where(ok > 0.5, sure(b, p, blur), 1 - sure(b, p, blur))).sum() + 0.5 * np.dot(b, b), (0.0, 1.0, 0.0)).x
+
+
 def tiers(p, ok, high=0.85, low=0.4, n=40):
-    """Thresholds on the probability: below the first, fewer than `high` of the next n readings are exact for the first
+    """Thresholds on the certainty: below the first, fewer than `high` of the next n readings are exact for the first
     time, below the second at most `low`."""
     o = np.argsort(-p)
     q, c = p[o], ok[o]
     for a in range(0, len(q), 20):
-        print(f"   photos {a + 1}-{min(a + 20, len(q))}: probability {q[a]:.2f} to {q[min(a + 19, len(q) - 1)]:.2f}, exact {c[a:a + 20].mean():.0%}")
+        print(f"   photos {a + 1}-{min(a + 20, len(q))}: {q[a]:.2f} to {q[min(a + 19, len(q) - 1)]:.2f}, exact {c[a:a + 20].mean():.0%}")
     share = np.convolve(c, np.ones(n) / n, "valid")  # exact among readings i to i + n - 1
     hi = min((i for i in range(n, len(share)) if share[i] < high), default=len(q) - 1)
     lo = min((i for i in range(hi, len(share)) if share[i] <= low), default=len(q) - 1)
@@ -231,23 +243,28 @@ def main():
             for j, t in enumerate(first):
                 if fold[t["g"]] == i:
                     S[j] += np.array(score(t, b, bt, centres), float) / a.reps
-    sure = np.array([t["w"] == 1 for t in first])
-    for name, k in [("photos", sure | True)] + ([("with certain labels", sure)] if doubt else []):
+    known = np.array([t["w"] == 1 for t in first])
+    for name, k in [("photos", known | True)] + ([("with certain labels", known)] if doubt else []):
         print(f"{k.sum()} {name}, from unseen sources: exact with the type given {S[k, 0].sum():.1f} ({S[k, 0].mean():.1%}), "
               f"without {S[k, 1].sum():.1f} ({S[k, 1].mean():.1%}), type right {S[k, 2].mean():.1%}")
     fam = np.array([t["family"][:2] for t in first])
     print("   " + ", ".join(f"{m} {S[fam == m, 0].sum():.0f} and {S[fam == m, 1].sum():.0f} of {(fam == m).sum()}" for m in sorted(set(fam), key=lambda m: -(fam == m).sum())))
-    print("confidence, both ways of reading together:")
-    hi, lo = tiers(np.r_[S[:, 3], S[:, 4]], np.r_[S[:, 0], S[:, 1]])
+    p, ok, blur = np.r_[S[:, 3], S[:, 4]], np.r_[S[:, 0], S[:, 1]], np.r_[[t["blur"] for t in first], [t["auto"]["blur"] for t in first]]
+    certainty, at, g = fit_certainty(p, blur, ok), np.zeros(len(p)), np.array([fold[t["g"]] for t in first] * 2)
+    for i in range(8):
+        at[g == i] = sure(fit_certainty(p[g != i], blur[g != i], ok[g != i]), p[g == i], blur[g == i])
+    print("certainty, both ways of reading together:")
+    hi, lo = tiers(at, ok)
     M, centres, b, bt = learn(first, rest, clean)
     for p in a.test:
         T = load(p)
         R = np.array([score(t, b, bt, centres) for t in T], float)
         print(f"{p}: {len(T)} photos, not used in the fit: with the type given {R[:, 0].sum():.0f}, without {R[:, 1].sum():.0f}, type right {R[:, 2].sum():.0f}")
-        for n, q in (("given", (R[:, 3], R[:, 0])), ("automatic", (R[:, 4], R[:, 1]))):
+        for n, q in (("given", (sure(certainty, R[:, 3], np.array([t["blur"] for t in T])), R[:, 0])),
+                     ("automatic", (sure(certainty, R[:, 4], np.array([t["auto"]["blur"] for t in T])), R[:, 1]))):
             print(f"   {n}: high {np.sum(q[1][q[0] >= hi]):.0f}/{np.sum(q[0] >= hi)}, medium {np.sum(q[1][(q[0] < hi) & (q[0] >= lo)]):.0f}/{np.sum((q[0] < hi) & (q[0] >= lo))}, "
                   f"low {np.sum(q[1][q[0] < lo]):.0f}/{np.sum(q[0] < lo)}")
-    print(f"CONF_HIGH = {hi:.2f}\nCONF_MEDIUM = {lo:.2f}")
+    print(f"CERTAINTY = ({', '.join(f'{v:.2f}' for v in certainty)})\nCONF_HIGH = {hi:.2f}\nCONF_MEDIUM = {lo:.2f}")
     print("CENTRES = {" + ", ".join(f'"{k}": ({", ".join(f"{x:.2f}" for x in v)})' for k, v in M.items()) + "}")
     print("WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in b) + "])")
     print("TYPE_WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in bt) + "])")

@@ -1,29 +1,21 @@
 // Main-thread client for the inference worker.
-import { COMMON, FAMILIES, type Decode, type Edges, SHORTLIST, familyById, misplaced, probability, shortlist } from './decode';
-import type { Pt } from './geometry';
-import type { Focus, PipelineResult, Reread } from './infer.worker';
+import { COMMON, FAMILIES, type Decode, type Edges, SHORTLIST, againstEdge, blurred, familyById, misplaced, probability, shortlist, stampTypes } from './decode';
+import type { Focus, PipelineResult, Place, Reread } from './infer.worker';
 import type { DecodeReply, DecodeRequest } from './decode.worker';
+import type { StampCandidate } from './stamp';
 
 type Listener = (msg: any) => void;
 
-// What a match with the code stamped on the head is worth against another type's score (a log-probability): about one
-// wrong type in 150 fits given digits as well as its own best code.
-const STAMP_WORTH = 5;
-
 // A reading less likely than DOUBT may come from the wrong place: overlapping keys, a padlock's shackle, a box's edge. The
 // photo's other places that look like a blade are then read as well, and the one that scores best is taken if it leads by
-// OTHER_LEAD, a log-probability (train/pipeline.py steps).
-const DOUBT = 0.6, OTHER_LEAD = 3;
+// OTHER_LEAD (a log-probability). A place scores what its reading does, less OTHER_BLUR for every unit its edge is blurred, plus
+// OTHER_LIKE times how much it looks like a blade (train/pipeline.py steps).
+const DOUBT = 0.6, OTHER_LEAD = 3, OTHER_BLUR = 2, OTHER_LIKE = 6;
 
 /** Which key types to consider: one, several (a brand's), or all. */
 export type Choice = string | string[] | undefined;
 
 const wantTail = (family: Choice) => typeof family === 'string' && familyById(family)?.stop === 'tip';
-
-/** Digit strings read on the head, most confident first. */
-export function stampDigits(res: PipelineResult): string[] {
-  return res.stamp.map((s) => s.digits);
-}
 
 /** A failure inside the inference worker, and the backend its models were running on. */
 class WorkerError extends Error {
@@ -133,8 +125,8 @@ export class Decoder {
     const id = this.nextId++;
     // Matching starts as soon as the worker has traced the edges, while it reads the stamped code; the
     // stamp is only needed once every type has been fitted.
-    let giveStamp: (s: string[]) => void = () => {};
-    const stamp = new Promise<string[]>((r) => (giveStamp = r));
+    let giveStamp: (s: StampCandidate[]) => void = () => {};
+    const stamp = new Promise<StampCandidate[]>((r) => (giveStamp = r));
     let decoding: Promise<Decode[]> | null = null;
     let t0 = 0;
     this.onEdges.set(id, (e) => {
@@ -153,7 +145,7 @@ export class Decoder {
       this.onEdges.delete(id);
     }
     if (!res.found) return res;
-    giveStamp(stampDigits(res));
+    giveStamp(res.stamp);
     res = await this.compare(await this.settle(res, (await decoding) ?? [], family), family);
     res.timings.decode = performance.now() - t0;
     for (const [k, v] of Object.entries(this.lastPasses)) res.timings[`decode.${k}`] = v;
@@ -168,7 +160,7 @@ export class Decoder {
     if (place) {
       const next = await this.ask<Reread | null>({ type: 'again', photo: res.photo, M: res.M, place, wantTail: wantTail(family) });
       if (next) {
-        const better = await this.match(next.edges, family, next.stamp.map((s) => s.digits));
+        const better = await this.match(next.edges, family, next.stamp);
         if (better.length) return { ...res, ...next, decodes: better };
       }
     }
@@ -177,14 +169,18 @@ export class Decoder {
 
   /** The result, or that of another place in the photo if it is doubtful and the other one scores clearly better. */
   private async compare(res: PipelineResult, family: Choice): Promise<PipelineResult> {
-    if (res.decodes[0]?.stamped || probability(res.decodes) >= DOUBT) return res;
+    const [d] = res.decodes;
+    if (d && (d.stamped || (probability(res.decodes) >= DOUBT && !againstEdge(d)))) return res;
     for (const l of this.listeners) l({ type: 'stage', name: 'others' });
-    let best = res, first = res.decodes.length ? res.decodes[0].util + OTHER_LEAD : -Infinity;
-    for (const pts of await this.ask<Pt[][]>({ type: 'others', photo: res.photo })) {
+    const worth = (r: PipelineResult, q: number) => (r.decodes.length ? r.decodes[0].util - OTHER_BLUR * Math.max(blurred(r.edges.blur), 0) + OTHER_LIKE * q : -Infinity);
+    const places = await this.ask<Place[]>({ type: 'places', photo: res.photo });
+    const here = places.find((p) => p.pts.join() === res.landmarks.join()) ?? places[0];
+    let best = res, score = here ? worth(res, here.q) + OTHER_LEAD : Infinity;
+    for (const { pts, q } of places.filter((p) => p !== here)) {
       const next = await this.ask<Reread | null>({ type: 'place', photo: res.photo, pts, wantTail: wantTail(family) });
       if (!next) break;
-      const other = await this.settle({ ...res, ...next, landmarks: pts }, await this.match(next.edges, family, next.stamp.map((s) => s.digits)), family);
-      if (other.decodes.length && other.decodes[0].util > first) { best = other; first = other.decodes[0].util; }
+      const other = await this.settle({ ...res, ...next, landmarks: pts }, await this.match(next.edges, family, next.stamp), family), s = worth(other, q);
+      if (s > score) { best = other; score = s; }
     }
     return best;
   }
@@ -192,7 +188,7 @@ export class Decoder {
   /** Read a photo's edges as another key type (one, or the best of several). A worker that had to move to the CPU no longer
    * has the photo, so then the edges are not read again from a better crop. */
   async redecode(res: PipelineResult, family: Choice): Promise<PipelineResult> {
-    return this.retried(async () => this.compare(await this.settle(res, await this.match(res.edges, family, stampDigits(res)), family), family));
+    return this.retried(async () => this.compare(await this.settle(res, await this.match(res.edges, family, res.stamp), family), family));
   }
 
   // Decoder pool: every key type is matched independently, so they are spread over a few workers.
@@ -268,13 +264,13 @@ export class Decoder {
   }
 
   /** Readings of traced edges, best first: of one key type, or of the likeliest of several or all types. */
-  private async match(edges: Edges, family: Choice, stampIn: string[] | Promise<string[]>): Promise<Decode[]> {
+  private async match(edges: Edges, family: Choice, stampIn: StampCandidate[] | Promise<StampCandidate[]>): Promise<Decode[]> {
     // Each worker keeps the coarse searches it ran for this token and reuses them (the results are identical).
     const token = this.nextId++, ids = typeof family === 'string' ? [family] : family ?? FAMILIES.map((f) => f.id);
     let done = 0;
     const total = ids.length + Math.min(ids.length, SHORTLIST + COMMON.length);
     const tick = () => { done++; for (const l of this.listeners) l({ type: 'matchProgress', p: Math.min(1, done / total) }); };
-    const read = async (which: string[], stamp?: string[]) => (await this.poolMap(which, (f) => ({ token, edges, family: f, stamp }), tick))
+    const read = async (which: string[], stamps?: StampCandidate[]) => (await this.poolMap(which, (f) => ({ token, edges, family: f, stamps }), tick))
       .map((r) => (r as { decode: Decode | null }).decode).filter((r): r is Decode => r !== null).sort((a, b) => b.util - a.util);
     if (ids.length === 1) return read(ids, await stampIn);
     let t = performance.now();
@@ -283,19 +279,11 @@ export class Decoder {
     t = performance.now();
     const rows = await read(shortlist(rough, edges));
     this.lastPasses.full = performance.now() - t;
-    // A stamp that is only part of the code already read (a digit worn or out of the picture) agrees with it.
-    const part = (s: string) => s.length < rows[0].codes.length && rows[0].codes.join('').includes(s);
-    const stamp = rows.length ? (await stampIn).filter((s) => !part(s)) : [];
-    if (!stamp.length) return rows;
-    // A code stamped on the head: check it against the best type and every type with that many cuts (the same digits can
-    // be valid for several, and the right one may not have made the shortlist). The likeliest type that matches it leads,
-    // unless the best reading is likelier still.
-    const lens = new Set(stamp.map((s) => s.length));
-    const others = rough.filter((r) => r.id !== rows[0].family && lens.has(familyById(r.id)!.pins)).sort((a, b) => a.err - b.err);
-    const found = (await read([rows[0].family, ...others.map((r) => r.id)], stamp)).filter((r) => r.stamped)[0];
-    if (!found) return rows;
-    const rest = rows.filter((r) => r.family !== found.family);
-    if (found.util + STAMP_WORTH >= rows[0].util) return [{ ...found, util: Math.max(found.util, rows[0].util) }, ...rest];
-    return [...rest, found].sort((a, b) => b.util - a.util);
+    const stamps = rows.length ? await stampIn : [];
+    if (!stamps.length) return rows;
+    // The digits read on the head came after the edges: once more with them, also for types off the shortlist that they fit.
+    const listed = await read(rows.map((r) => r.family), stamps);
+    const more = (await read(stampTypes(ids, listed, stamps), stamps)).filter((r) => r.stamp > 0);
+    return [...listed, ...more].sort((a, b) => b.util - a.util);
   }
 }
