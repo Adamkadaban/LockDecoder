@@ -322,6 +322,8 @@ export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
 const TIP_SCALES = Array.from({ length: 23 }, (_, i) => 0.58 * (1.42 / 0.58) ** (i / 22));
 const TIP_VIEWS = 2;
 export const SHORTLIST = 4, COMMON = ['KW1', 'SC1', 'AM5'];
+/** Read only when asked for, or when a stamped code fits them: they look like a commoner type. */
+const CLONES = ['LSA5'];
 const COARSE_MAKER = 0.004;
 
 /** Set the search up for one key type: tilt, how precisely the blade height ties the depth scale. */
@@ -393,7 +395,7 @@ export function coarseError(f: Family, e: Edges, store?: Store): number {
 
 /** The types worth reading in full, by coarse error, how common they are, and the maker the head and grooves point to. */
 export function shortlist(errors: { id: string; err: number }[], e: Edges): string[] {
-  const ranked = errors.map(({ id, err }) => {
+  const ranked = errors.filter((r) => !CLONES.includes(r.id)).map(({ id, err }) => {
     const f = familyById(id)!;
     return { id, s: err + 0.5 * (PRIOR[id] ?? 0.006) - COARSE_MAKER * (makerScore(f, e.head) + makerScore(f, e.grooves)) };
   }).sort((a, b) => a.s - b.s).map((r) => r.id);
@@ -429,7 +431,7 @@ export function decodeType(f: Family, e: Edges, stamp: string[] = [], store?: St
 /** Readings of a traced edge, best first: of every type on the shortlist, or only of type `fixed`. */
 export function decode(e: Edges, fixed?: string, stamp: string[] = []): Decode[] {
   const store: Store = new Map(), fams = FAMILIES.filter((f) => !fixed || f.id === fixed);
-  const ids = shortlist(fams.map((f) => ({ id: f.id, err: coarseError(f, e, store) })), e);
+  const ids = fixed ? fams.map((f) => f.id) : shortlist(fams.map((f) => ({ id: f.id, err: coarseError(f, e, store) })), e);
   return ids.map((id) => decodeType(familyById(id)!, e, stamp, store)).filter((r): r is Decode => r !== null).sort((p, q) => q.util - p.util);
 }
 

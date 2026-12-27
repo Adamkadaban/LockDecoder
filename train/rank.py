@@ -40,7 +40,7 @@ CONTRAST = -0.025  # share of a step by which deep cuts read shallower than they
 HEAD_FLOOR = 0.05
 HEAD_BRANDS = {"Kwikset": 0, "Schlage": 1, "American": 2}  # head.py CLASSES; every other brand is 3
 BRAND = {f["id"]: f["brand"] for f in D.CATALOG}
-RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1}  # every other type 2
+RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "LSA5": 3}  # every other type 2
 
 # One cutter leaves the whole edge: its flat (times the catalog's), the slope of its sides (times the
 # catalog's) and the blur of the photo are fitted per code, at a cost away from the usual.

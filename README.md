@@ -18,10 +18,10 @@ Photograph a house or padlock key to read its key type and bitting code. Runs en
 
 ## Supported keys
 
-19 single-sided pin tumbler types in [`engine/catalog.json`](engine/catalog.json):
+20 single-sided pin tumbler types in [`engine/catalog.json`](engine/catalog.json):
 
-- **Verified (10):** Schlage SC1/SC4, Kwikset KW1/KW10, Sargent 5/6-pin, Weiser 5/6-pin, Arrow 6-pin, BEST SFIC A2 7-pin.
-- **Provisional (9):** Yale 5/6-pin, Master M1, American 5/6-pin, Corbin Russwin System 70, Kwikset pre-1992, Lockwood LW4/LW5.
+- **Verified (16):** Schlage SC1/SC4, Kwikset KW1/KW10, Yale 5/6-pin, Weiser 5/6-pin, Master M1, Sargent 5/6-pin, Arrow 6-pin, American 5/6-pin, BEST SFIC A2 7-pin, Corbin Russwin System 70.
+- **Provisional (4):** LSDA 5-pin (Sargent keyway), Kwikset pre-1992, Lockwood LW4/LW5.
 
 Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18°), harsh glare, and fingers covering the blade back reduce accuracy.
 

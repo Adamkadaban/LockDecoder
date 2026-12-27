@@ -57,11 +57,10 @@ test('a failed matching worker is not an empty match and a new request can recov
   assert.deepEqual((await match()).decodes, []);
 });
 
-test('a stamp read in part supports the reading; a whole one picks the likeliest type it fits', async (t) => {
-  const { Decoder } = await loadClient(t);
+/** A worker whose readings of each key type are given. */
+function matchWorker(read) {
   const at = { share: 1, shift: 0, scale: 1, dx: 0, sx: 1, line: [0, 0] };
-  const read = { SC4: { codes: [8, 1, 8, 1, 8, 1], util: 3, err: 0.006 }, LW4: { codes: [8, 1, 8, 1, 8], util: -1, err: 0.004 }, LW5: { codes: [8, 1, 8, 1, 8, 1], util: 0, err: 0.004 } };
-  class MatchWorker {
+  return class {
     postMessage({ id, type, family, rough, stamp }) {
       queueMicrotask(() => {
         if (type === 'init') return this.onmessage({ data: { type: 'ready', backend: 'test' } });
@@ -70,8 +69,13 @@ test('a stamp read in part supports the reading; a whole one picks the likeliest
       });
     }
     terminate() {}
-  }
-  stubGlobals(t, { Worker: MatchWorker, location: new URL('http://localhost/') });
+  };
+}
+
+test('a stamp read in part supports the reading; a whole one picks the likeliest type it fits', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const read = { SC4: { codes: [8, 1, 8, 1, 8, 1], util: 3, err: 0.006 }, LW4: { codes: [8, 1, 8, 1, 8], util: -1, err: 0.004 }, LW5: { codes: [8, 1, 8, 1, 8, 1], util: 0, err: 0.004 } };
+  stubGlobals(t, { Worker: matchWorker(read), location: new URL('http://localhost/') });
   const client = new Decoder();
   await client.ready;
   const best = async (...digits) => (await client.redecode({ edges: {}, stamp: digits.map((d) => ({ digits: d })) }, Object.keys(read))).decodes[0];
@@ -79,6 +83,18 @@ test('a stamp read in part supports the reading; a whole one picks the likeliest
   const whole = await best('81818', '818181');
   assert.equal(whole.family, 'SC4');
   assert.equal(whole.stamped, true);
+});
+
+test('a look-alike of commoner types is read only when picked or when a stamped code fits it', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const read = { Y1: { codes: [1, 2, 3, 4, 5], util: -3, err: 0.01 }, LSA5: { codes: [9, 0, 2, 0, 4], util: -2, err: 0.001 } };
+  stubGlobals(t, { Worker: matchWorker(read), location: new URL('http://localhost/') });
+  const client = new Decoder();
+  await client.ready;
+  const type = async (family, ...stamp) => (await client.redecode({ edges: {}, stamp: stamp.map((digits) => ({ digits })) }, family)).decodes[0].family;
+  assert.equal(await type(['Y1', 'LSA5']), 'Y1');
+  assert.equal(await type('LSA5'), 'LSA5');
+  assert.equal(await type(['Y1', 'LSA5'], '90204'), 'LSA5');
 });
 
 test('a doubtful reading gives way to a clearly better one elsewhere in the photo', async (t) => {

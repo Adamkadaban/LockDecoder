@@ -352,6 +352,7 @@ TIP_SCALES = np.geomspace(0.58, 1.42, 23)  # sizes of the key, relative to the c
 TIP_VIEWS = 2      # of them read, those that fit best
 # Key types read in full: those that fit best in a quick search, and always the most common ones.
 SHORTLIST, COMMON = 4, ("KW1", "SC1", "AM5")
+CLONES = ("LSA5",)  # read only when asked for, or when a stamped code fits them: they look like a commoner type
 COARSE_MAKER = 0.004  # weight of the maker's log-probabilities against the fit error (blade heights) in that choice
 
 
@@ -424,7 +425,7 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
     edge = {}
     for stop, (t, b) in (("shoulder", (top, bot)), ("tip", tail or (top, bot))):
         edge[stop] = (t, b, blade_frame(t, b))
-    fams, first = [f for f in (families or FAMILIES) if fixed is None or f.id == fixed], {}
+    fams, first = [f for f in (families or FAMILIES) if (f.id not in CLONES if fixed is None else f.id == fixed)], {}
     for f in fams:
         frame = edge[f.stop][2]
         view = None if frame is None else _usual_view(f, frame)

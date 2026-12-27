@@ -27,7 +27,7 @@ SCHLAGE_OTHERS = [k for k in DATA["profiles"] if k.startswith("SC-") and k not i
 # Measured keyways of the other makers' types and how often keys get them; the remaining ones get a generated profile
 # (American Lock: american_profile), since copies and other keyways differ.
 MEASURED = {"AM": (("AM", 0.75),), "AM5": (("AM", 0.75),), "Y1": (("Y1", 0.8),), "Y2": (("Y1", 0.8),), "WR5": (("WR5", 0.75),),
-            "WR6": (("WR5", 0.75),), "SA": (("SA-LA", 0.65),), "SA5": (("SA-LA", 0.65),), "AR": (("AR1", 0.75),),
+            "WR6": (("WR5", 0.75),), "SA": (("SA-LA", 0.65),), "SA5": (("SA-LA", 0.65),), "LSA5": (("SA-LA", 0.65),), "AR": (("AR1", 0.75),),
             "CR6": (("CR-L4", 0.45), ("CR-60", 0.35)), "LW4": (("LW4", 0.75),), "LW5": (("LW4", 0.75),)}
 # Last cut to tip, from hand-marked photos; types not listed here use GENERIC_TAIL. Types whose catalog entry
 # has a blade_len use that.

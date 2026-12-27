@@ -13,8 +13,8 @@ export const TYPE_WEIGHTS = [0.730, -1.219, -0.056, 1.119, -2.057, 1.000, 0.486,
 const CENTRES: Record<string, [number, number, number]> = { SC: [0.10, 0.09, 0.19], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
 /** Share of a step by which deep cuts read shallower than they are, per step of depth. */
 const CONTRAST = -0.025;
-/** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest. */
-const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1 };
+/** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest, 3 a look-alike of one of those. */
+const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3 };
 /** No head rules a type out: copies come with off-brand heads. */
 const HEAD_FLOOR = 0.05;
 const MAKERS = ['Kwikset', 'Schlage', 'American'];

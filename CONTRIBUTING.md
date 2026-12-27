@@ -30,7 +30,8 @@ LockDecoder splits perception (learned) from key geometry (exact specs):
    ```
    Every family must satisfy `(spacing - flat/2) / tan(angle/2) >= macs * increment` and `root0 <= blade_h`.
 3. **Add a synthetic render weight** in `engine/specs.py` (`FAMILY_WEIGHTS`) if you want the type sampled during synthetic training renders.
-4. **Sync and verify browser parity:**
+4. **Decide whether the app may find it by itself.** Only the types that fit best are read in full, so a new one can push out the right one. If its keys look like a commoner type's, add it to `CLONES` in `train/decode.py` and `web/src/lib/decode.ts`: it is then read only when it is picked or a stamped code fits it.
+5. **Sync and verify browser parity:**
    ```bash
    cd train && ../.venv/bin/python evaluate.py keynet --n 20 --out ../runs/analysis/parity
    ../.venv/bin/python export_parity.py ../runs/analysis/parity/given 20 /tmp/parity.json
