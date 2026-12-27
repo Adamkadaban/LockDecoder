@@ -14,7 +14,7 @@ Photograph a house or padlock key to read its key type and bitting code. Runs en
 2. **Straighten** the blade from the full-resolution photo into a canonical strip perpendicular to the blade back.
 3. **Trace** the near- and far-face blade edges with a distilled U-Net (`32 MB`), estimating and correcting long-axis tilt from the far-face offset.
 4. **Measure** the key's size with a second network (`37 MB`) that knows where the grooves, shoulder and tip belong. Most misread keys were read one step too deep or too shallow throughout, and the size is what decides that.
-5. **Decode** the cut profile against [`engine/catalog.json`](engine/catalog.json) with an exact Viterbi DP (WebAssembly SIMD across web workers), plus optional on-device OCR for stamped bow codes and second-side verification.
+5. **Decode** the cut profile against [`engine/catalog.json`](engine/catalog.json) with an exact Viterbi DP (WebAssembly SIMD across web workers), plus optional on-device OCR for stamped bow codes, which count as evidence for the code, and second-side verification.
 
 ## Supported keys
 
@@ -27,17 +27,17 @@ Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `v1.7.0` models (`locator v8` + `reader s6` + `ruler v1` + `head v1`). Per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for `v1.8.0` (the models of `v1.7.0`: `locator v8` + `reader s6` + `ruler v1` + `head v1`). Per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Auto | Type given |
 |---|---:|---:|---:|
-| Photos found online, kept out of development | 119 | 71.4% | 73.9% |
+| Photos found online, kept out of development | 182 | 74.2% | 79.7% |
 | KeyNet (real Schlage SC1, 512 px) | 368 | 99.7% | 99.7% |
-| Renders with true blanks (17 types, any tilt) | 298 | 73.2% | 89.9% |
+| Renders with true blanks (17 types, any tilt) | 298 | 75.8% | 90.3% |
 
-The online photos are what people post: video frames, listings and forum pictures, many of them tilted, small or blurred. They were read in the app itself, stamped codes included, and `v1.6.0` read 43.7% and 52.1% of them. They come from 65 sources, so the automatic figure could be anywhere from 61% to 80% (95% interval).
+The online photos are what people post: video frames, listings and forum pictures, many of them tilted, small or blurred. They were read in the app itself, stamped codes included, and the version before read 70.3% and 75.3% of them. The gain comes from stamped codes: by the cuts alone, as for a key that carries none, it is 65.4% and 72.0%, about as before. The photos come from 98 sources, so the automatic figure could be anywhere from 66% to 82% (95% interval).
 
-Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 24 of 26 cases, Rough estimates in 7 of 21. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 37 of 41 cases, Rough estimates in 11 of 34. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
 
 ## Run locally
 

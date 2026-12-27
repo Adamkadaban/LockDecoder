@@ -2,22 +2,22 @@ Renders of keys with true blanks and their makers' heads, never trained on
 type   photos sources    automatic type given type right
 SC1        48      48        72.9%      72.9%      95.8%
 AM5        45      45        91.1%      91.1%     100.0%
-KW1        41      41        97.6%     100.0%      97.6%
+KW1        41      41       100.0%     100.0%     100.0%
 SC4        21      21        81.0%      90.5%      85.7%
-AM         21      21        71.4%      95.2%      76.2%
+AM         21      21        90.5%      95.2%      95.2%
 Y1         12      12        25.0%     100.0%      25.0%
-WR5        12      12        41.7%      75.0%      41.7%
+WR5        12      12        33.3%      75.0%      33.3%
 SA         12      12        91.7%     100.0%      91.7%
 AR         12      12        41.7%     100.0%      41.7%
 CR6        12      12        75.0%     100.0%      75.0%
-Y2         12      12        58.3%      83.3%      58.3%
-M1         11      11        81.8%      90.9%      81.8%
-BEST7      11      11        63.6%      72.7%      72.7%
+Y2         12      12        66.7%      91.7%      66.7%
+M1         11      11        90.9%      90.9%      90.9%
+BEST7      11      11        63.6%      72.7%      63.6%
 KW1P        9       9         0.0%     100.0%       0.0%
 WR6         7       7        85.7%      85.7%      85.7%
-SA5         6       6        33.3%     100.0%      33.3%
+SA5         6       6        66.7%     100.0%      66.7%
 KW10        6       6       100.0%     100.0%     100.0%
-all 298 photos, 298 sources: automatic  73.2% (68% to 78%), type given  89.9% (86% to 93%)
-   high confidence: 114 photos, automatic exact in 90%
-   medium confidence: 123 photos, automatic exact in 72%
-   low confidence: 61 photos, automatic exact in 43%
+all 298 photos, 298 sources: automatic  75.8% (71% to 81%), type given  90.3% (87% to 94%)
+   high confidence: 154 photos, automatic exact in 91%
+   medium confidence: 100 photos, automatic exact in 72%
+   low confidence: 44 photos, automatic exact in 32%

@@ -1,0 +1,8 @@
+American Lock renders
+type   photos sources    automatic type given type right
+AM5       100     100        93.0%      94.0%      99.0%
+AM        100     100        80.0%      90.0%      89.0%
+all 200 photos, 200 sources: automatic  86.5% (82% to 91%), type given  92.0% (88% to 96%)
+   high confidence: 89 photos, automatic exact in 99%
+   medium confidence: 86 photos, automatic exact in 86%
+   low confidence: 25 photos, automatic exact in 44%
