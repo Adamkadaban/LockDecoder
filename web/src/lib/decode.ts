@@ -514,11 +514,11 @@ export function confidence(results: Decode[]): Tier {
   return tierOf(probability(results));
 }
 
-/** True when the runner-up code is what holds the tier down: without it the top result would rank
- * higher. The app then shows both readings instead of a generic warning. */
+/** True when the runner-up code is what holds the tier down, as the top result would rank higher without it, and is at
+ * least half as likely: less likely ones are rarely right. The app then shows both readings instead of a generic warning. */
 export function altLimits(results: Decode[]): boolean {
   const r = results[0];
-  if (!r?.altCodes) return false;
+  if (!r?.altCodes || 2 * r.altShare < r.share) return false;
   const p = probability(results), rank: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
   return rank[tierOf(p / (1 - (p * r.altShare) / r.share))] > rank[tierOf(p)];
 }

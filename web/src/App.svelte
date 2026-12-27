@@ -168,8 +168,8 @@
     }
     const doubt = flaw ? `The key is ${flaw} in this photo. Retake ${cure} to be surer.` : '';
     if (twoReadings) {
-      const which = altDiff.length === codes.length ? 'Every cut' : `Cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`;
-      return `${which} could go either way. ${doubt}`.trim();
+      const where = altDiff.length === codes.length ? 'every cut' : `cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`;
+      return `The readings differ at ${where}. ${codeText(chosen!.codes)} fits better. ${doubt}`.trim();
     }
     const check = weak || tier === 'likely' ? `Check ${weak || 'the cuts'} on the cut gauge.` : '';
     return `${check} ${doubt}`.trim();

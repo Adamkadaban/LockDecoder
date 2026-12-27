@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { createServer } from 'vite';
 import { samePhoto } from '../src/lib/samePhoto.ts';
 
-async function loadClient(t) {
+async function load(t, module) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'reliability-vite-'));
   const server = await createServer({ configFile: false, cacheDir, optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, watch: null } });
   t.after(async () => { await server.close(); await rm(cacheDir, { recursive: true }); });
-  return server.ssrLoadModule('/src/lib/client.ts');
+  return server.ssrLoadModule(module);
 }
+const loadClient = (t) => load(t, '/src/lib/client.ts');
 
 function stubGlobals(t, values) {
   const saved = Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
@@ -95,6 +96,34 @@ test('a look-alike of commoner types is read only when picked or when a stamped 
   assert.equal(await type(['Y1', 'LSA5']), 'Y1');
   assert.equal(await type('LSA5'), 'LSA5');
   assert.equal(await type(['Y1', 'LSA5'], '90204'), 'LSA5');
+});
+
+test('perspective along the blade does not hide the sixth cut of a longer key', async (t) => {
+  const { decodeType, familyById } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  // A Schlage key in blade heights, its tip farther (k > 0) or nearer than its head.
+  const edge = (code, length, k) => {
+    const top = XS.map((X) => {
+      const x = X / (1 - k * X);
+      if (x > length) return NaN;
+      const cuts = code.map((c, i) => (0.335 - 0.015 * c) / 0.343 + Math.max(0, Math.abs(x - (0.231 + 0.156 * i) / 0.343) - 0.045) * 0.839);
+      return Math.min(x < 0 ? 1.22 : 1, x < 0 ? 9 : Math.min(...cuts), 0.42 + 1.2 * (length - x)) / (1 + k * x);
+    });
+    return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, head: [0.02, 0.94, 0.02, 0.02], front: true };
+  };
+  const read = (...key) => {
+    const [d] = ['SC1', 'SC4'].map((id) => decodeType(familyById(id), edge(...key))).sort((a, b) => b.util - a.util);
+    return `${d.family} ${d.codes.join('')}`;
+  };
+  assert.equal(read([2, 5, 1, 6, 4, 1], 3.45, 0.03), 'SC4 251641');
+  assert.equal(read([2, 5, 1, 6, 4], 3.06, -0.03), 'SC1 25164');
+});
+
+test('a second reading is offered only if it is at least half as likely as the first', async (t) => {
+  const { altLimits } = await load(t, '/src/lib/decode.ts');
+  const read = (share, altShare) => altLimits([{ share, altShare, altCodes: [1], util: 0 }]);
+  assert.equal(read(0.6, 0.35), true);
+  assert.equal(read(0.7, 0.3), false);
 });
 
 test('a doubtful reading gives way to a clearly better one elsewhere in the photo', async (t) => {

@@ -7,7 +7,7 @@ import type { Geometry, Seen } from './dp';
 
 // Fitted by train/fit_rank.py, in the order of FEATURES and TYPE_FEATURES in rank.py.
 export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138];
-export const TYPE_WEIGHTS = [0.730, -1.219, -0.056, 1.119, -2.057, 1.000, 0.486, -0.536];
+export const TYPE_WEIGHTS = [0.684, -1.964, -0.002, 0.970, -1.952, 1.000, 0.572, -0.488];
 /** Steps each ruler reads too deep at the true code, per maker: the uncut blade, then the ruler network on a key seen from
  * the back and from the front. */
 const CENTRES: Record<string, [number, number, number]> = { SC: [0.10, 0.09, 0.19], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
@@ -265,13 +265,14 @@ function oneSide(f: Family, c: Candidate, geo: Geometry): number {
 
 /** Score of a type's best code against those of other types. */
 export function typeScore(f: Family, c: Candidate, head: number[] | null | undefined, grooves: number[] | null | undefined, geo: Geometry): number {
-  const v = c.view, [sx, dx] = c.at;
+  const v = c.view, [sx, dx, k] = c.at;
   let far = 0, off = 0;
   if (f.stop !== 'tip') {
     off = (dx - v.xsh) / sx;
-    if (isFinite(v.xtip)) far = (v.xtip - dx) / sx - (f.first + (f.pins - 1) * f.spacing + f.tail);
+    const tip = v.xtip - dx; // the blade's length as it is, not as perspective shows it
+    if (isFinite(tip)) far = tip / Math.max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail);
   }
-  const F = [c.z, soft(Math.max(far, 0), 0.1), soft(off, 0.05), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, makerScore(f, head), makerScore(f, grooves),
+  const F = [c.z, soft(Math.max(far, 0), 0.2), soft(off, 0.05), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, makerScore(f, head), makerScore(f, grooves),
     f.stop === 'tip' ? 0 : oneSide(f, c, geo)];
   return F.reduce((s, x, i) => s + x * TYPE_WEIGHTS[i], 0);
 }

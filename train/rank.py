@@ -28,7 +28,7 @@ NEGLIGIBLE = 12.0  # codes that score this much below the best one (a probabilit
 FEATURES = ("rest", "search", "perspective", "profile", "contrast", "pattern", "height", "ruler", "no height")
 WEIGHTS = np.array([-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138])
 TYPE_FEATURES = ("code", "tip far", "shoulder", "more cuts", "rare", "head", "grooves", "one side")
-TYPE_WEIGHTS = np.array([0.730, -1.219, -0.056, 1.119, -2.057, 1.000, 0.486, -0.536])
+TYPE_WEIGHTS = np.array([0.684, -1.964, -0.002, 0.970, -1.952, 1.000, 0.572, -0.488])
 
 # Steps each ruler reads too deep at the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
 # blade, then for the ruler on a key seen from the back and from the front (tip to the right, cuts up): the grooves
@@ -281,11 +281,12 @@ def one_side(f, best):
 
 def type_features(f, best, head=None, grooves=None):
     """TYPE_FEATURES of a type's best code. `head`, `grooves`: probabilities of the maker (head.py CLASSES order)."""
-    v, (sx, dx, _) = best["view"], best["at"]
+    v, (sx, dx, k) = best["view"], best["at"]
     far = off = 0.0
     if f.stop != "tip":
         off = (dx - v.xsh) / sx
-        if np.isfinite(v.xtip):
-            far = (v.xtip - dx) / sx - (f.first + (f.pins - 1) * f.spacing + f.tail)
-    return np.array([best["z"], soft(max(far, 0), 0.1), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
+        if np.isfinite(v.xtip):  # the blade's length as it is, not as perspective shows it
+            tip = v.xtip - dx
+            far = tip / max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail)
+    return np.array([best["z"], soft(max(far, 0), 0.2), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
                      0.0 if f.stop == "tip" else one_side(f, best)])
