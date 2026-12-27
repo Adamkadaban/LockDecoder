@@ -78,8 +78,8 @@
   const readOn = $derived(result && (fam?.stop === 'tip' && result.tail
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
-  // The final test of v1.7.0 in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { photos: 119, auto: 71, given: 74, stamp: 97, high: 92, medium: 59, low: 33 };
+  // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
+  const RATES = { photos: 119, auto: 72, stamp: 97, high: 93, medium: 59, low: 35 };
 
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
@@ -131,6 +131,7 @@
 
   const BRANDS: [string, typeof FAMILIES][] = [...new Set(FAMILIES.map((f) => f.brand))]
     .map((b) => [b, FAMILIES.filter((f) => f.brand === b)]);
+  const MAKERS = new Intl.ListFormat('en').format(BRANDS.map(([b]) => (b === 'American' ? 'American Lock' : b)));
   const alternatives = $derived(decodes.filter((d) => d.family !== chosen?.family).slice(0, 3));
   const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
   let isNarrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 860px)').matches);
@@ -761,20 +762,19 @@
     <button class="close" onclick={() => infoDialog.close()} aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
-    <p><strong>Verified ({FAMILIES.filter((f) => f.status === 'verified').length}):</strong> {FAMILIES.filter((f) => f.status === 'verified').map((f) => f.name).join(', ')}.</p>
-    <p><strong>Provisional ({FAMILIES.filter((f) => f.status !== 'verified').length}):</strong> {FAMILIES.filter((f) => f.status !== 'verified').map((f) => f.name).join(', ')}.</p>
-    <p class="muted">Single-sided pin tumbler keys only. Double-sided car keys and laser/track keys are not supported. Decode only keys you own.</p>
+    <p>Works with many door and padlock keys from {MAKERS}. Not for car keys or keys with cuts on both edges.</p>
 
-    <h3>Exact-match accuracy</h3>
+    <h3>How often the whole code is right</h3>
+    <p>Each reading comes with a label:</p>
     <dl class="rates">
-      <dt>Photos found online ({RATES.photos}), key type found by the app</dt><dd>{RATES.auto}%</dd>
-      <dt class="sub">with the key type picked</dt><dd>{RATES.given}%</dd>
-      <dt class="sub" class:current={rateRow === 'stamp'}>marked Matches stamp</dt><dd class:current={rateRow === 'stamp'}>{RATES.stamp}%</dd>
-      <dt class="sub" class:current={rateRow === 'high'}>marked Likely</dt><dd class:current={rateRow === 'high'}>{RATES.high}%</dd>
-      <dt class="sub" class:current={rateRow === 'likely'}>marked Uncertain or Two readings fit</dt><dd class:current={rateRow === 'likely'}>{RATES.medium}%</dd>
-      <dt class="sub" class:current={rateRow === 'low'}>marked Rough estimate</dt><dd class:current={rateRow === 'low'}>{RATES.low}%</dd>
-      <dt>Clear top-down photos (KeyNet, 368 photos)</dt><dd>99%</dd>
+      <dt class:current={rateRow === 'stamp'}>Matches stamp <span>(same as the code stamped on the key)</span></dt><dd class:current={rateRow === 'stamp'}>{RATES.stamp}%</dd>
+      <dt class:current={rateRow === 'high'}>Likely</dt><dd class:current={rateRow === 'high'}>{RATES.high}%</dd>
+      <dt class:current={rateRow === 'likely'}>Uncertain or Two readings fit</dt><dd class:current={rateRow === 'likely'}>{RATES.medium}%</dd>
+      <dt class:current={rateRow === 'low'}>Rough estimate</dt><dd class:current={rateRow === 'low'}>{RATES.low}%</dd>
+      <dt class="all">Overall</dt><dd class="all">{RATES.auto}%</dd>
     </dl>
+    <p class="muted">Tested on {RATES.photos} photos found online, many of them tilted or blurry.</p>
+    <p class="muted">Only decode keys you own.</p>
   </div>
 </dialog>
 
@@ -930,13 +930,15 @@
   .close:hover { background: var(--paper-2); color: var(--ink); }
   .dialog-body { padding: 1rem 1.25rem 1.25rem; font-size: 0.88rem; line-height: 1.55; }
   .dialog-body p { margin: 0 0 0.7rem; }
+  .dialog-body p:last-child { margin-bottom: 0; }
   .dialog-body .muted { color: var(--muted); }
   .dialog-body h3 { font-size: 0.86rem; font-weight: 640; margin: 1.1rem 0 0.45rem; }
-  .rates { display: grid; grid-template-columns: 1fr auto; column-gap: 1.5rem; row-gap: 0.2rem; margin: 0; }
+  .rates { display: grid; grid-template-columns: 1fr auto; column-gap: 0; row-gap: 0.2rem; margin: 0 0 0.9rem; }
   .rates dt { color: var(--ink-2); }
-  .rates dt.sub { padding-left: 1rem; }
-  .rates dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+  .rates dd { margin: 0; padding-left: 1.5rem; font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
   .rates .current { color: var(--ink); font-weight: 600; }
+  .rates span { font-weight: 400; color: var(--muted); }
+  .rates .all { margin-top: 0.3rem; padding-top: 0.35rem; border-top: 1px solid var(--rule); }
 
   @media (max-width: 860px) {
     .intake { grid-template-columns: 1fr; grid-template-areas: 'intro' 'action' 'plate'; gap: 1.5rem; padding-top: 0.5rem; }
