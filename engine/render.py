@@ -15,7 +15,7 @@ import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
 from dataclasses import replace
 
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 from shapely.affinity import scale as shp_scale
 from shapely.geometry import MultiPoint, Polygon, box
 from shapely.ops import unary_union
@@ -23,6 +23,7 @@ from shapely.ops import unary_union
 sys.path.insert(0, str(Path(__file__).parent))
 from geometry import REAL_SHAPE, key_outline, random_bitting  # noqa: E402
 from specs import FAMILIES, FAMILY_NAMES, FAMILY_WEIGHTS, landmarks, random_family, random_grooves  # noqa: E402
+import blanks  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 import os
@@ -40,6 +41,15 @@ CLEAR = os.environ.get("RENDER_PRESET") == "clear"
 # when the key's blade is in the frame and mostly visible and no other key is fully shown. Its settings
 # below are defaults; any of them can still be set explicitly.
 WIDE = os.environ.get("WIDE") == "1"
+# REAL_BLANK=p: render_wide with, for a share p of the scenes, keys built like real ones (blanks.py, realblank.py):
+# blades milled to their keyway's cross-section, so thin and set back where the cuts sit, the makers' outlines, cut
+# walls of bare metal, milling marks, stamping, tarnish and worn edges, seen at a roll and a yaw of up to 35 degrees.
+# Labels gain the blade's edges on both surfaces (near_px, far_px), H_cut, roll, yaw, profile and thickness.
+REAL_BLANK = float(os.environ.get("REAL_BLANK", 0.0))
+if REAL_BLANK > 0:
+    WIDE = True
+    for _k, _v in dict(SAMPLES="16", FINISH="0.12", PLATED="0.08").items():
+        os.environ.setdefault(_k, _v)
 if WIDE:
     for _k, _v in dict(EXTRA_ASSETS="1", TWEEZERS="0.15", TOUCH_KEYS="0.2", BG_EXTRA="0.45", FINISH="0.25",
                        PLATED="0.15", AMERICAN="0.85", SAMPLES="12,16,24", CAM_RETRY="8").items():
@@ -91,6 +101,9 @@ BG_EXTRA = float(os.environ.get("BG_EXTRA", 0.0))
 FINISH = float(os.environ.get("FINISH", 0.0))
 # FINGER_BACK: chance of a thumb against the blade back in HANDHELD scenes (0.2 in earlier sets).
 FINGER_BACK = float(os.environ.get("FINGER_BACK", 0.2))
+# BLADE_ONLY=1 (render_wide with REAL_BLANK=1): render just a window around the blade, all that the reader and the
+# calibrator look at, in a fraction of the time. The files are the window; labels are in its pixels.
+BLADE_ONLY = os.environ.get("BLADE_ONLY") == "1"
 # EXTRA_ASSETS=1 adds data/assets_extra (engine/fetch_assets.py --extra) to the HDRI and texture pools.
 if os.environ.get("EXTRA_ASSETS") == "1":
     HDRIS += sorted((ROOT / "data/assets_extra/hdri").glob("*.hdr"))
@@ -765,6 +778,78 @@ def world(rng):
     nt.links.new(env.outputs["Color"], bgn.inputs["Color"])
 
 
+_cast = {}
+
+
+def balance_world(rng):
+    """Phones balance white: take most of the colour cast out of the scene's HDRI."""
+    nt = bpy.context.scene.world.node_tree
+    env = next(n for n in nt.nodes if n.bl_idname == "ShaderNodeTexEnvironment")
+    img = env.image
+    if img.filepath not in _cast:
+        w, h = img.size
+        a = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(a)
+        a = a.reshape(h, w, 4)[h // 2:, ::4, :3]  # the upper half, where the light comes from
+        _cast[img.filepath] = np.minimum(a, 20.0).mean((0, 1)) + 1e-4
+    c = _cast[img.filepath]
+    k = (c @ [0.2126, 0.7152, 0.0722] / c) ** rng.uniform(0.6, 1.0)
+    w = bpy.context.scene.world.cycles  # rebuilt for every view, as each turns the HDRI: half its resolution is enough
+    w.sampling_method, w.sample_map_resolution = "MANUAL", 512
+    m = nt.nodes.new("ShaderNodeVectorMath")
+    m.operation = "MULTIPLY"
+    m.inputs[1].default_value = tuple(float(v) for v in k)
+    nt.links.new(env.outputs["Color"], m.inputs[0])
+    nt.links.new(m.outputs[0], nt.nodes["Background"].inputs["Color"])
+
+
+def photographer(cam, target, rng):
+    """The phone around the lens and the head and hand behind it. A flat key face mirrors them, which is why faces are
+    often dark in photos while the milled slopes and the cut walls catch the light."""
+    mat, _, _, b = node_mat("photographer")
+    g = rng.uniform(0.01, 0.12)
+    b.inputs["Base Color"].default_value = (g * rng.uniform(0.8, 1.3), g, g * rng.uniform(0.8, 1.2), 1)
+    b.inputs["Roughness"].default_value = 0.8
+    back = (cam.location - Vector(target)).normalized()
+    quat = back.to_track_quat("Z", "Y")
+    parts = []
+    if rng.random() < 0.85:  # the lens sits near one end of the phone
+        parts.append(((0.075, 0.155), Vector((rng.uniform(-0.02, 0.02), rng.choice([-1, 1]) * rng.uniform(0.04, 0.065), 0.006))))
+    if rng.random() < 0.7:
+        r = rng.uniform(0.16, 0.45)
+        parts.append(((r, r * rng.uniform(1.0, 2.0)), Vector((rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2), rng.uniform(0.12, 0.4)))))
+    turn = rng.uniform(0, 2 * math.pi)
+    for (w, h), off in parts:
+        bpy.ops.mesh.primitive_circle_add(vertices=24, radius=0.5, fill_type="NGON")
+        o = bpy.context.active_object
+        o.scale = (w * 1.12, h * 1.12, 1)
+        o.rotation_mode = "QUATERNION"
+        o.rotation_quaternion = quat @ Quaternion((0, 0, 1), turn)
+        o.location = cam.location + (quat @ Quaternion((0, 0, 1), turn)) @ off
+        o.data.materials.append(mat)
+        o.visible_camera = False
+
+
+def clear_sheet(nodes, links, roughness):
+    """A thin plastic sheet: reflects like plastic but does not bend the view. The single refracting plane of the other
+    modes never lets the light out again, so a tilted key behind it is seen up to 0.3 mm away from its labels."""
+    fresnel, clear = nodes.new("ShaderNodeFresnel"), nodes.new("ShaderNodeBsdfTransparent")
+    gloss, mix = nodes.new("ShaderNodeBsdfAnisotropic"), nodes.new("ShaderNodeMixShader")
+    fresnel.inputs["IOR"].default_value = 1.5
+    gloss.inputs["Roughness"].default_value = roughness
+    links.new(fresnel.outputs[0], mix.inputs[0])
+    links.new(clear.outputs[0], mix.inputs[1])
+    links.new(gloss.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], next(n for n in nodes if n.bl_idname == "ShaderNodeOutputMaterial").inputs["Surface"])
+
+
+def phone_look(sc, rng):
+    """Contrast and colour nearer to a phone's than the plain view transforms."""
+    sc.view_settings.view_transform, sc.view_settings.look = rng.choices(
+        [("Standard", "None"), ("AgX", "AgX - Punchy"), ("AgX", "AgX - Medium High Contrast"), ("AgX", "AgX - High Contrast"),
+         ("Filmic", "High Contrast"), ("Filmic", "Medium High Contrast")], [45, 12, 12, 11, 10, 10])[0]
+
+
 def add_light(rng, kind, location, energy, size):
     ld = bpy.data.lights.new(kind, kind)
     ld.energy = energy
@@ -814,13 +899,47 @@ def add_tweezers(key, f, meta, poly, rng):
     return where
 
 
-def add_touching_key(key, f, meta, rng, lift):
+def add_cap(key, poly, t, rng):
+    """A plastic cap over the bow."""
+    head = poly.intersection(box(-200, -200, -rng.uniform(2.5, 4.0), 200))
+    if not head.is_empty and head.geom_type == "Polygon":
+        cap = poly_to_object(head.buffer(rng.uniform(0.5, 1.5), join_style=1), "cap", t + rng.uniform(1.5, 4.0))
+        cap.data.materials.append(plastic_material(rng))
+        cap.parent = key
+
+
+def real_key(fam, rng, wear=0.0, seen=1, plated=False, finish=None, bitting=None, res=None):
+    """A key like a real one (REAL_BLANK) of a family, its blade height within the makers' tolerance. Returns
+    (object, blanks.Key, family with the blank's own sizes, bitting, metal)."""
+    import realblank
+    fam = replace(fam, blade_h=blanks.blade_height(fam.blade_h, rng))
+    bitting = bitting or random_bitting(fam, rng)
+    obj, k, metal = realblank.make(fam, bitting, rng, wear, seen, plated, finish, COLOR_WEIGHT if "COLOR_WEIGHT" in os.environ else 2.0,
+                                   res or realblank.RES)
+    return obj, k, replace(fam, thickness=k.t, blade_len=k.L), bitting, metal
+
+
+def other_key(rng, real):
+    """Another key for the scene. Returns (object, outline, family)."""
+    f2 = FAMILIES[rng.choice(FAMILY_NAMES)] if rng.random() < 0.5 else random_family(rng)
+    if real:
+        import realblank
+        k2, k, f2, _, _ = real_key(f2, rng, seen=rng.choice([1, -1]), res=realblank.RES_OTHER)
+        return k2, k.P, f2
+    k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m2"), 0.0)
+    return k2, poly2, f2
+
+
+def add_touching_key(key, f, meta, rng, lift, real=False):
     """Another key touching or overlapping the tip (or the blade back near it). On top it stays clear of
     the cuts; underneath it may run under the blade, as keys on one ring do. Returns (key, mode, extra
     lift for the target key, outline) or None."""
     H, t = f.blade_h, f.thickness
-    f2 = FAMILIES[rng.choice(list(FAMILIES))] if rng.random() < 0.6 else random_family(rng)
-    k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m3"), 0.0)
+    if real:
+        k2, poly2, f2 = other_key(rng, True)
+    else:
+        f2 = FAMILIES[rng.choice(list(FAMILIES))] if rng.random() < 0.6 else random_family(rng)
+        k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m3"), 0.0)
     k2.scale = (MM, MM, MM)
     mode = "top" if rng.random() < 0.4 else "under"
     m = key.matrix_world
@@ -922,6 +1041,92 @@ def render_and_save(sc, path, H_vis, poly, out_dir, target=None):
         tmp.unlink(missing_ok=True)
         sc.render.image_settings.file_format = fmt
     img.save_render(str(path), scene=sc)
+
+
+_curves = {}
+
+
+def tone_curve(sc, tmp):
+    """Exposure (stops) and display value of a grey ramp under the scene's view transform and look."""
+    from PIL import Image
+    v = sc.view_settings
+    k = (v.view_transform, v.look)
+    if k not in _curves:
+        ev = np.linspace(-12, 8, 512)
+        px = np.ones((512, 4), np.float32)
+        px[:, :3] = 2.0 ** ev[:, None]
+        ramp = bpy.data.images.new("ramp", 512, 1, float_buffer=True)
+        ramp.pixels.foreach_set(px.ravel())
+        keep, v.exposure = v.exposure, 0.0
+        ramp.save_render(str(tmp), scene=sc)
+        v.exposure = keep
+        bpy.data.images.remove(ramp)
+        shown = np.asarray(Image.open(tmp).convert("L"), np.float32)[0] / 255
+        _curves[k] = ev, np.maximum.accumulate(shown) + np.arange(512) * 1e-7
+    return _curves[k]
+
+
+def render_metered(sc, path, key_px, out_dir, target=None, window=None):
+    """render_and_save for REAL_BLANK: the same metering of the key's highlights, from one dark test image and the
+    view transform's own curve instead of trial and error, which spares two full image conversions."""
+    from PIL import Image, ImageDraw
+    bpy.ops.render.render(write_still=False)
+    img, v = bpy.data.images["Render Result"], sc.view_settings
+    if target is not None:
+        s = sc.render.image_settings
+        fmt, tmp = s.file_format, out_dir / f"_meter_{os.getpid()}.bmp"
+        s.file_format = "BMP"
+        ev, shown = tone_curve(sc, tmp)
+        v.exposure = -2.0
+        for _ in range(2):
+            img.save_render(str(tmp), scene=sc)
+            im = Image.open(tmp).convert("RGB").reduce(4)
+            f = im.width / sc.render.resolution_x
+            mask = Image.new("L", im.size, 0)
+            ImageDraw.Draw(mask).polygon([(x * f, y * f) for x, y in key_px], fill=255)
+            lum = (np.asarray(im, np.float32) @ np.float32([0.2126, 0.7152, 0.0722]) / 255)[np.asarray(mask) > 0]
+            if lum.size < 20:
+                break
+            p97 = float(np.percentile(lum, 97))
+            v.exposure = float(np.clip(v.exposure + np.interp(target, shown, ev) - np.interp(p97, shown, ev), -6, 5))
+            if 0.05 < p97 < 0.97:
+                break
+        tmp.unlink(missing_ok=True)
+        s.file_format = fmt
+    if window is None:
+        img.save_render(str(path), scene=sc)
+        return
+    s = sc.render.image_settings
+    fmt, tmp = s.file_format, out_dir / f"_window_{os.getpid()}.bmp"
+    s.file_format = "BMP"
+    img.save_render(str(tmp), scene=sc)
+    s.file_format = fmt
+    Image.open(tmp).convert("RGB").crop(window).save(path, quality=95)
+    tmp.unlink(missing_ok=True)
+
+
+def blade_window(sc, H_vis, L, H, W, Hh):
+    """Restricts rendering to the blade and its surroundings, as wide as training crops reach. Returns the window
+    (x0, y0, x1, y1) in pixels."""
+    q = np.array([apply_h(H_vis, x, y) for x in (-1.3 * H, L + 1.5 * H) for y in (-0.8 * H, 1.9 * H)])
+    x0, y0 = np.maximum(np.floor(q.min(0)), 0).astype(int)
+    x1, y1 = np.minimum(np.ceil(q.max(0)), (W, Hh)).astype(int)
+    r = sc.render
+    r.use_border, r.use_crop_to_border = True, False
+    r.border_min_x, r.border_max_x = float(x0) / W, float(x1) / W
+    r.border_min_y, r.border_max_y = 1 - float(y1) / Hh, 1 - float(y0) / Hh
+    return int(x0), int(y0), int(x1), int(y1)
+
+
+def shift_labels(label, x0, y0):
+    """Labels of a full frame in the pixels of a window that starts at (x0, y0)."""
+    for k in ("near_px", "far_px", "near_key_px", "far_key_px"):
+        label[k] = [[round(u - x0, 2), round(v - y0, 2)] for u, v in label[k]]
+    label["landmarks_px"] = {k: [round(u - x0, 2), round(v - y0, 2)] for k, (u, v) in label["landmarks_px"].items()}
+    T = np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1.0]])
+    for k in ("H_vis", "H_hid", "H_mid", "H_cut", "H_cut_far"):
+        if k in label:
+            label[k] = (T @ np.array(label[k], float)).tolist()
 
 
 def render_one(out_dir: Path, idx: int, seed: int, n_views: int = 3):
@@ -1227,7 +1432,68 @@ def outline_silhouette(obj, local_poly, Mp, W, Hh):
     return Polygon(px).buffer(0) if len(px) >= 3 else None
 
 
-def add_finger(key, fam, meta, rng, lift, kind):
+def pose_view(key, side, rng):
+    """Direction from the key to the camera for a roll about the blade and a yaw of up to 35 degrees, mostly under 20."""
+    roll, yaw = (max(-35.0, min(35.0, rng.gauss(0, s) if rng.random() < 0.75 else rng.uniform(-35, 35))) for s in (11, 9))
+    return (key.matrix_world.to_3x3() @ Vector((math.tan(math.radians(yaw)), math.tan(math.radians(roll)), side))).normalized()
+
+
+def key_pose(cam, key, k, side, fam):
+    """Roll and yaw (degrees) of a blanks.Key against the line from the middle of its cuts to the camera."""
+    xs = [fam.cut_x(i, k.L) for i in range(fam.pins)]
+    e = key.matrix_world.inverted() @ cam.matrix_world.translation
+    x, y, z = e.x - (min(xs) + max(xs)) / 2, e.y - k.y_cut, e.z * side - (k.t / 2 - k.cut_depth(side))
+    return math.degrees(math.atan2(y, z)), math.degrees(math.atan2(x, z))
+
+
+def surface_labels(sc, cam, key, k, side, fam, W, Hh):
+    """Labels of a blanks.Key: where its edges are on the surface turned to the camera (near) and on the other one
+    (far), and its pose. near_px and far_px outline the blade, closed across the shoulder; near_key_px and far_key_px
+    the whole key. roll and yaw are the angles, at the middle of the cuts, between the normal of the face and the line to
+    the camera: roll > 0 shows the walls of the cuts, yaw > 0 is a camera towards the tip."""
+    m, Mp = np.array(key.matrix_world), camera_projection(sc, cam, W, Hh)
+
+    def px(q):
+        return [[round(float(u), 2), round(float(v), 2)] for u, v in project(Mp, (np.c_[q, np.ones(len(q))] @ m.T)[:, :3], W, Hh)]
+
+    blade, whole = blanks.blade_part(k), Polygon(k.P.exterior)
+    near, far = side * (k.t / 2 - k.cut_depth(side)), -side * (k.t / 2 - k.cut_depth(-side))
+    roll, yaw = key_pose(cam, key, k, side, fam)
+    marks = blanks.landmarks(k)
+    at = np.array([(x, y, float(k.z(side, x, min(max(y, 0.01), k.H - 0.01)))) for x, y in marks.values()])
+    return dict(
+        near_px=px(blanks.edge_curve(k, blade, side)), far_px=px(blanks.edge_curve(k, blade, -side)),
+        near_key_px=px(blanks.edge_curve(k, whole, side)), far_key_px=px(blanks.edge_curve(k, whole, -side)),
+        landmarks_px=dict(zip(marks, px(at))),
+        H_cut=face_homography(sc, cam, key, near)[0], H_cut_far=face_homography(sc, cam, key, far)[0], roll=roll, yaw=yaw,
+        profile=k.profile, side="front" if side > 0 else "back", cut_thickness=k.thickness_at_cuts,
+        setback_near=k.cut_depth(side), setback_far=k.cut_depth(-side), tip_x=k.tip_x)
+
+
+def slab_labels(sc, cam, key, poly, side, fam, meta, W, Hh):
+    """The fields of surface_labels for a key drawn as a plate of one thickness, for sets that mix both kinds."""
+    m, Mp, t, L = np.array(key.matrix_world), camera_projection(sc, cam, W, Hh), fam.thickness, meta["blade_len"]
+
+    def px(q, z):
+        q = np.asarray(q, float)[:, :2]
+        return [[round(float(u), 2), round(float(v), 2)] for u, v in project(Mp, (np.c_[q, np.full(len(q), z), np.ones(len(q))] @ m.T)[:, :3], W, Hh)]
+
+    blade = poly.intersection(box(0, -99, 999, 99))
+    blade = blade if blade.geom_type == "Polygon" else max(blade.geoms, key=lambda g: g.area)
+    blade, whole = blade.exterior.coords[:-1], poly.exterior.coords[:-1]
+    xs = [fam.cut_x(i, L) for i in range(fam.pins)]
+    eye = np.array(key.matrix_world.inverted() @ cam.location) - ((min(xs) + max(xs)) / 2, fam.blade_h * 0.8, side * t / 2)
+    marks = landmarks(fam, L, meta["tip"])
+    z = side * t / 2
+    return dict(
+        near_px=px(blade, z), far_px=px(blade, -z), near_key_px=px(whole, z), far_key_px=px(whole, -z),
+        landmarks_px=dict(zip(marks, px(list(marks.values()), z))),
+        H_cut=face_homography(sc, cam, key, z)[0], H_cut_far=face_homography(sc, cam, key, -z)[0],
+        roll=math.degrees(math.atan2(eye[1], eye[2] * side)), yaw=math.degrees(math.atan2(eye[0], eye[2] * side)),
+        profile="slab", side="front" if side > 0 else "back", cut_thickness=t, setback_near=0.0, setback_far=0.0, tip_x=L)
+
+
+def add_finger(key, fam, meta, rng, lift, kind, modelled=REAL_SHAPE > 0):
     """A fingertip (ellipsoid with skin shading). head: across the head, clear of the shoulder; back: a
     thumb against the blade back in the key's plane; free: anywhere above the key, rejected up front if
     it would cover much of the blade or the cuts seen from straight above."""
@@ -1266,7 +1532,7 @@ def add_finger(key, fam, meta, rng, lift, kind):
     fo.location = key.matrix_world @ Vector((local[0], local[1], 0))
     fo.location.z = z
     fo.rotation_euler = (0, 0, rot)
-    if REAL_SHAPE > 0:
+    if modelled:
         # The same place and size, as a finger whose body leads away from the blade.
         loc, (sx, sy, sz) = fo.location.copy(), fo.scale
         bpy.data.objects.remove(fo)
@@ -1307,31 +1573,48 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
         fam = FAMILIES[rng.choice(FAMILY_NAMES)]
     else:
         fam = random_family(rng)
-    grooves_random = fam.name != "RANDOM" and rng.random() < 0.4
-    if grooves_random:
-        fam = replace(fam, grooves=random_grooves(rng, fam.blade_h))
-    # Real blanks are often taller than the chart; the cut roots stay where they are.
-    tall = rng.uniform(1.0, 1.10) if fam.name != "RANDOM" and rng.random() < 0.5 else 1.0
-    fam = replace(fam, blade_h=fam.blade_h * tall)
-    bitting = random_bitting(fam, rng)
-    wear = rng.choice([0.0, 0.0, rng.uniform(0.03, 0.12), rng.uniform(0.1, 0.3)])
-    if fam.name in ("AM", "AM5"):
-        head_style = "american" if rng.random() < AMERICAN else None
+    real = REAL_BLANK > 0 and random.Random(seed * 89 + 31).random() < REAL_BLANK
+    if real:
+        chart_h, grooves_random = fam.blade_h, False
+        wear = rng.choice([0.0, 0.0, rng.uniform(0.03, 0.12), rng.uniform(0.1, 0.3)])
+        plated = rng.random() < PLATED
+        finish = rng.choice(["printed", "worn", "worn", "patina", "grime"]) if (not plated and rng.random() < FINISH) else None
+        flipped = rng.random() < 0.5
+        key, blank, fam, bitting, metal = real_key(fam, rng, wear, -1 if flipped else 1, plated, finish)
+        tall, poly = fam.blade_h / chart_h, blank.P
+        meta = dict(blade_len=blank.L, head_style=blank.style, tip_style="real", hole=blank.hole, real=True, reach=max(blank.L, blank.tip_x))
+        if rng.random() < 0.12:
+            add_cap(key, poly, fam.thickness, rng)
     else:
-        head_style = rng.choices([None, "schlage", "kwikset", "american"], [55, 20, 17, 8])[0]
-    head_rng = random.Random(seed * 71 + 5)  # own stream: other draws unchanged
-    if head_rng.random() < BRAND_HEADS:
-        head_style = head_rng.choices([head_style, "schlage5", "kwikset3"],
-                                      [15, 85, 0] if fam.name.startswith("SC") else [15, 0, 85] if fam.name.startswith("KW") else [70, 15, 15])[0]
-    plated = rng.random() < PLATED
-    key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
-    finish = apply_finish(key, fam, meta, rng) if (not plated and rng.random() < FINISH) else None
-    flipped = rng.random() < 0.5
+        grooves_random = fam.name != "RANDOM" and rng.random() < 0.4
+        if grooves_random:
+            fam = replace(fam, grooves=random_grooves(rng, fam.blade_h))
+        # Real blanks are often taller than the chart; the cut roots stay where they are.
+        tall = rng.uniform(1.0, 1.10) if fam.name != "RANDOM" and rng.random() < 0.5 else 1.0
+        fam = replace(fam, blade_h=fam.blade_h * tall)
+        bitting = random_bitting(fam, rng)
+        wear = rng.choice([0.0, 0.0, rng.uniform(0.03, 0.12), rng.uniform(0.1, 0.3)])
+        if fam.name in ("AM", "AM5"):
+            head_style = "american" if rng.random() < AMERICAN else None
+        else:
+            head_style = rng.choices([None, "schlage", "kwikset", "american"], [55, 20, 17, 8])[0]
+        head_rng = random.Random(seed * 71 + 5)  # own stream: other draws unchanged
+        if head_rng.random() < BRAND_HEADS:
+            head_style = head_rng.choices([head_style, "schlage5", "kwikset3"],
+                                          [15, 85, 0] if fam.name.startswith("SC") else [15, 0, 85] if fam.name.startswith("KW") else [70, 15, 15])[0]
+        plated = rng.random() < PLATED
+        key, poly, meta = make_key(fam, bitting, rng, metal_material(rng), wear, head_style, plated=plated)
+        finish = apply_finish(key, fam, meta, rng) if (not plated and rng.random() < FINISH) else None
+        flipped = rng.random() < 0.5
+        meta["reach"] = meta["blade_len"]
     t = fam.thickness
     plane, bg_mode = background(rng)
     if rng.random() < BG_EXTRA:
         bg_mode = extra_background(plane, rng, WIDE_BG)
     world(rng)
+    if real:
+        balance_world(rng)
+        phone_look(sc, rng)
 
     rock = (rng.gauss(0, 1.5), rng.gauss(0, 1.5)) if rng.random() < 0.5 else (0.0, 0.0)
     key.rotation_euler = Euler((math.pi * flipped + math.radians(rock[0]), math.radians(rock[1]),
@@ -1365,8 +1648,7 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
     blade_zone = world_poly(key, box(-3, -3, meta["blade_len"] + 2, fam.blade_h + 3)).buffer(2 * MM)
     others = []  # (object, outline) of every other key
     for _ in range(rng.choices([0, 1, 2, 3], [40, 30, 20, 10])[0]):
-        f2 = FAMILIES[rng.choice(FAMILY_NAMES)] if rng.random() < 0.5 else random_family(rng)
-        k2, poly2, _ = make_key(f2, random_bitting(f2, rng), rng, metal_material(rng, "m2"), 0.0)
+        k2, poly2, f2 = other_key(rng, real)
         k2.scale = (MM, MM, MM)
         for _try in range(10):
             ang = rng.uniform(0, 2 * math.pi)
@@ -1389,7 +1671,7 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
                       and o.matrix_world.translation.z > key.location.z]
     touch = None
     if rng.random() < TOUCH_KEYS:
-        r = add_touching_key(key, fam, meta, rng, lift)
+        r = add_touching_key(key, fam, meta, rng, lift, real)
         if r:
             k2, touch, raise_z, poly2 = r
             key.location.z += raise_z
@@ -1399,7 +1681,7 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
     finger_kinds = []
     for _ in range(rng.choices([0, 1, 2, 3], [30, 35, 25, 10])[0]):
         kind = rng.choices(["head", "back", "free"], [45, 25, 30])[0]
-        fo = add_finger(key, fam, meta, rng, lift, kind)
+        fo = add_finger(key, fam, meta, rng, lift, kind, REAL_SHAPE > 0 or real)
         if fo is not None:
             occluders.append(fo)
             finger_kinds.append(kind)
@@ -1412,6 +1694,8 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
         b.inputs["Transmission Weight"].default_value = 1.0
         b.inputs["Roughness"].default_value = rng.uniform(0.0, 0.15)
         b.inputs["IOR"].default_value = 1.5
+        if real:
+            clear_sheet(nodes, links, b.inputs["Roughness"].default_value)
         lam.data.materials.append(mat)
     bpy.context.view_layer.update()
 
@@ -1450,12 +1734,15 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
             if rng.random() < 0.4:  # rolled about the key's long axis
                 az = key.rotation_euler.z + math.pi / 2 + rng.choice([0.0, math.pi]) + rng.uniform(-0.3, 0.3)
             tilt = math.radians(tilt_deg)
-            cam.location = target + Vector((math.sin(tilt) * math.cos(az), math.sin(tilt) * math.sin(az), math.cos(tilt))) * dist
+            view = Vector((math.sin(tilt) * math.cos(az), math.sin(tilt) * math.sin(az), math.cos(tilt)))
+            if real:
+                view = pose_view(key, -1 if flipped else 1, rng)
+            cam.location = target + view * dist
             look_at(cam, target)
             cam.rotation_euler.rotate_axis("Z", rng.uniform(0, 2 * math.pi))
             bpy.context.view_layer.update()
             H_vis, _ = face_homography(sc, cam, key, z_vis)
-            corners = [apply_h(H_vis, x, y) for x in (-2.0, L + 0.5) for y in (-0.5, H + 0.5)]
+            corners = [apply_h(H_vis, x, y) for x in (-2.0, meta["reach"] + 0.5) for y in (-0.5, H + 0.5)]
             if not all(20 < u < W - 20 and 20 < vv < Hh - 20 for u, vv in corners):
                 rejects["frame"] += 1
                 continue
@@ -1463,6 +1750,9 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
             px_per_mm = float(np.linalg.norm(b2 - a) / L)
             if px_per_mm * H < 45:  # under about 45 px per blade height nobody could read the cuts
                 rejects["small"] += 1
+                continue
+            if real and max(map(abs, key_pose(cam, key, blank, -1 if flipped else 1, fam))) > 36:  # seen at the cuts, not at the aim point
+                rejects["frame"] += 1
                 continue
             Mp = camera_projection(sc, cam, W, Hh)
             occ = [g for g in (mesh_silhouette(o, Mp, W, Hh) for o in occluders) if g is not None and not g.is_empty]
@@ -1551,7 +1841,9 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
         if tint:
             for lo in lights:
                 lo.data.color = tint
-        if rng.random() < 0.35:  # the photographer and phone above the key, seen in reflections
+        if real:
+            photographer(cam, target, rng)
+        elif rng.random() < 0.35:  # the photographer and phone above the key, seen in reflections
             bpy.ops.mesh.primitive_circle_add(vertices=48, radius=rng.uniform(0.04, 0.25), fill_type="NGON")
             occ_o = bpy.context.active_object
             occ_o.location = cam.location + Vector((rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), rng.uniform(0.05, 0.3)))
@@ -1568,7 +1860,13 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
         vidx = idx + v
         target_ae = rng.uniform(0.5, 0.92) if rng.random() < 0.85 else None  # some shots badly exposed
         t0 = time.time()
-        render_and_save(sc, out_dir / f"{vidx:07d}.jpg", H_vis, poly, out_dir, target_ae)
+        if real:
+            side = -1 if flipped else 1
+            seen = surface_labels(sc, cam, key, blank, side, fam, W, Hh)
+            window = blade_window(sc, H_vis, L, H, W, Hh) if BLADE_ONLY else None
+            render_metered(sc, out_dir / f"{vidx:07d}.jpg", seen["near_key_px"], out_dir, target_ae, window)
+        else:
+            render_and_save(sc, out_dir / f"{vidx:07d}.jpg", H_vis, poly, out_dir, target_ae)
         label = dict(
             seed=seed, family=fam.name, bitting=bitting, flipped=flipped, wear=wear,
             blade_len=L, head_style=meta["head_style"], tip_style=meta["tip_style"],
@@ -1582,10 +1880,16 @@ def render_wide(out_dir: Path, idx: int, seed: int, n_views: int = 2):
             spec=dict(stop=fam.stop, pins=fam.pins, first_cut=fam.first_cut, spacing=fam.spacing, root0=fam.root0,
                       increment=fam.increment, depths=list(fam.depths), cutter_angle=fam.cutter_angle,
                       flat=fam.flat, blade_h=fam.blade_h, thickness=fam.thickness),
-            landmarks=landmarks(fam, L, meta["tip"]), real_shape=meta["real"],
+            landmarks=blanks.landmarks(blank) if real else landmarks(fam, L, meta["tip"]), real_shape=meta["real"],
             roots=[(fam.cut_x(i, L), fam.root_height(c)) for i, c in enumerate(bitting)],
             stop=fam.stop, scene_idx=idx, preset="wide",
         )
+        if REAL_BLANK > 0:
+            label.update(real_blank=real, metal=metal if real else None,
+                         **(seen if real else slab_labels(sc, cam, key, poly, -1 if flipped else 1, fam, meta, W, Hh)))
+        if BLADE_ONLY and real:
+            shift_labels(label, *window[:2])
+            label.update(width=window[2] - window[0], height=window[3] - window[1], frame=[W, Hh], window=window)
         (out_dir / f"{vidx:07d}.json").write_text(json.dumps(label))
         labels.append(label)
         cleanup()

@@ -22,13 +22,18 @@ def overlay(img_path, zoom=False):
     lab = json.loads(img_path.with_suffix(".json").read_text())
     im = Image.open(img_path).convert("RGB")
     d = ImageDraw.Draw(im)
-    out = apply_h(lab["H_vis"], lab["outline"])
-    d.line([tuple(p) for p in out] + [tuple(out[0])], fill=(0, 255, 0), width=1)
-    for name, (x, y) in lab.get("landmarks", {}).items():
-        u, v = apply_h(lab["H_vis"], [(x, y)])[0]
+    if "near_px" in lab:  # REAL_BLANK sets: the edges on the far surface (blue) and on the near one
+        for key, color in (("far_key_px", (0, 160, 255)), ("near_key_px", (0, 255, 0))):
+            d.line([tuple(p) for p in lab[key] + lab[key][:1]], fill=color, width=1)
+        marks = lab["landmarks_px"].values()
+    else:
+        out = apply_h(lab["H_vis"], lab["outline"])
+        d.line([tuple(p) for p in out] + [tuple(out[0])], fill=(0, 255, 0), width=1)
+        marks = [apply_h(lab["H_vis"], [p])[0] for p in lab.get("landmarks", {}).values()]
+    for u, v in marks:
         d.ellipse([u - 5, v - 5, u + 5, v + 5], outline=(255, 0, 255), width=2)
     for x, y in lab.get("roots", []):
-        u, v = apply_h(lab["H_vis"], [(x, y)])[0]
+        u, v = apply_h(lab.get("H_cut", lab["H_vis"]), [(x, y)])[0]
         d.ellipse([u - 3, v - 3, u + 3, v + 3], outline=(255, 0, 0), width=2)
     txt = f"{lab['family']} {lab['bitting']} tilt={lab['view_tilt']:.0f} ppm={lab['px_per_mm']:.1f} flip={lab['flipped']}"
     if zoom:
