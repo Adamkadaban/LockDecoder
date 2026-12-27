@@ -1,6 +1,7 @@
 """Export trained models to ONNX for the browser and check parity with PyTorch.
 
-usage: python export_onnx.py [--locator CKPT] [--reader CKPT] [--out ../web/public/models] [--fp16 | --int8]
+usage: python export_onnx.py [--locator CKPT] [--reader CKPT] [--ruler CKPT] [--out ../web/public/models] [--fp16 | --int8]
+The head recogniser has its own exporter (head.py export).
 """
 import argparse
 from pathlib import Path
@@ -10,8 +11,9 @@ import onnx
 import onnxruntime as ort
 import torch
 
+import calib
 from common import CH, CW, LOC_SIZE
-from models import Locator, UNet, load_locator, load_reader
+from models import load_locator, load_reader
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,10 +71,21 @@ def int8_storage(m):
     return fp16_storage(m)
 
 
-def export(model, shape, path, storage=None):
+class Ruler(torch.nn.Module):
+    """The ruler with both of its outputs."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        return self.model.both(x)
+
+
+def export(model, shape, path, storage=None, outputs=("output",)):
     model.eval()
     x = torch.randn(*shape)
-    torch.onnx.export(model, x, str(path), input_names=["input"], output_names=["output"], opset_version=18,
+    torch.onnx.export(model, x, str(path), input_names=["input"], output_names=list(outputs), opset_version=18,
                       dynamo=False, do_constant_folding=True)
     m = onnx.load(str(path))
     if storage:
@@ -80,9 +93,9 @@ def export(model, shape, path, storage=None):
         onnx.save(m, str(path))
     sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     with torch.no_grad():
-        ref = model(x).numpy()
-    got = sess.run(None, {"input": x.numpy()})[0]
-    err = np.abs(ref - got).max()
+        ref = model(x)
+    got = sess.run(None, {"input": x.numpy()})
+    err = max(np.abs(a.numpy() - b).max() for a, b in zip(ref if isinstance(ref, tuple) else (ref,), got))
     print(f"{path.name}: {path.stat().st_size / 1e6:.1f} MB, max |torch - onnx| = {err:.2e}")
     return err
 
@@ -90,9 +103,8 @@ def export(model, shape, path, storage=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--locator", default=str(ROOT / "runs/locator_v8/last.pt"))
-    ap.add_argument("--reader", default=str(ROOT / "runs/reader_s5/last.pt"))
-    ap.add_argument("--locator-encoder", default="convnext_tiny.fb_in22k")
-    ap.add_argument("--reader-encoder", default="convnext_tiny.fb_in22k")
+    ap.add_argument("--reader", default=str(ROOT / "runs/reader_s6/last.pt"))
+    ap.add_argument("--ruler", default=str(ROOT / "runs/ruler_v1/last.pt"))
     ap.add_argument("--out", default=str(ROOT / "web/public/models"))
     fmt = ap.add_mutually_exclusive_group()
     fmt.add_argument("--fp16", action="store_true")
@@ -100,11 +112,11 @@ def main():
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    loc = load_locator(args.locator)  # encoder and decoder width from config.json beside a student checkpoint
-    rd = load_reader(args.reader)  # encoder and decoder width from config.json beside a student checkpoint
+    torch.backends.mha.set_fastpath_enabled(False)  # the fused attention operator has no ONNX counterpart
     storage = fp16_storage if args.fp16 else int8_storage if args.int8 else None
-    export(loc, (1, 3, LOC_SIZE, LOC_SIZE), out / "locator.onnx", storage)
-    export(rd, (1, 3, CH, CW), out / "reader.onnx", storage)
+    export(load_locator(args.locator), (1, 3, LOC_SIZE, LOC_SIZE), out / "locator.onnx", storage)
+    export(load_reader(args.reader), (1, 3, CH, CW), out / "reader.onnx", storage)
+    export(Ruler(calib.load(args.ruler, "cpu")), (1, 3, CH, CW), out / "ruler.onnx", storage, ("votes", "makers"))
 
 
 if __name__ == "__main__":

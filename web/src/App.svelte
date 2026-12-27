@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Decoder, stampDigits } from './lib/client';
+  import { Decoder } from './lib/client';
   import { samePhoto } from './lib/samePhoto';
   import { FAMILIES, altLimits, confidence, familyById, probability, type Decode } from './lib/decode';
   import type { PipelineResult } from './lib/infer.worker';
@@ -14,18 +14,20 @@
     ['straighten', 'Straightening blade'],
     ['read', 'Reading cuts'],
     ['match', 'Matching specs'],
+    ['others', 'Checking the rest of the photo'],
   ] as const;
 
   let decoder: Decoder;
   let modelsReady = $state(false);
-  let loadProgress = $state({ locator: 0, reader: 0 });
+  let loadProgress = $state({ locator: 0, reader: 0, ruler: 0 });
   let backend = $state('');
   let phase = $state<Phase>('empty');
   let stage = $state('find');
   let matchPct = $state(0);
   let file = $state<Blob | null>(null);
   let fileUrl = $state('');
-  let result = $state<PipelineResult | null>(null);
+  // Results and readings are replaced whole and sent to the workers, which cannot take the proxies of deep state.
+  let result = $state.raw<PipelineResult | null>(null);
   let readyAt = 0;
   const debug = typeof location !== 'undefined' && new URLSearchParams(location.search).has('debug');
   const debugLine = (r: PipelineResult) =>
@@ -36,8 +38,8 @@
     ` | total ${(Object.entries(r.timings).filter(([k]) => k !== 'workers' && !k.startsWith('decode.') && k !== 'stamp')
       .reduce((a, [, v]) => a + v, 0) / 1000).toFixed(1)} s`;
 
-  let decodes = $state<Decode[]>([]);
-  let chosen = $state<Decode | null>(null);
+  let decodes = $state.raw<Decode[]>([]);
+  let chosen = $state.raw<Decode | null>(null);
   let codes = $state<number[]>([]);
   let familyChoice = $state('auto');
   let selected = $state<number | null>(null);
@@ -48,7 +50,7 @@
   let announce = $state('');
 
   type Shot = { file: Blob; url: string; result: PipelineResult };
-  let shots = $state<Shot[]>([]);
+  let shots = $state.raw<Shot[]>([]);
   let active = $state(0);
   let addingSide = $state(false);
   let readingSide = $state(false);
@@ -62,9 +64,7 @@
   );
   const comparisonNote = $derived.by(() => {
     if (shots.length !== 2) return '';
-    if (agree) return 'Both sides match.';
-    const better = probability(shots[0].result.decodes) >= probability(shots[1].result.decodes) ? 'first' : 'second';
-    return `Sides disagree — showing ${better} photo.`;
+    return agree ? 'Both sides match.' : `The sides disagree. Showing the ${active === 0 ? 'first' : 'second'} photo.`;
   });
 
   let cameraInput: HTMLInputElement;
@@ -72,15 +72,19 @@
   let infoDialog: HTMLDialogElement;
   let outcomeHeading = $state<HTMLElement | null>(null);
 
-  const loadPct = $derived(Math.round(((loadProgress.locator + loadProgress.reader) / 2) * 100));
+  const loadPct = $derived(Math.round(((loadProgress.locator + loadProgress.reader + loadProgress.ruler) / 3) * 100));
   const fam = $derived(chosen ? familyById(chosen.family) : undefined);
+  /** The crop the chosen reading was made on: types placed from the tip are read further along the blade. */
+  const readOn = $derived(result && (fam?.stop === 'tip' && result.tail
+    ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
-  const RATES = { photos: 70, auto: 49, given: 54, high: 89, medium: 48, low: 24 };
+  // The final test of v1.7.0 in the app itself (docs/TRAINING.md, Evaluation).
+  const RATES = { photos: 119, auto: 71, given: 73, stamp: 97, high: 88, medium: 59, low: 33 };
 
   const weakCuts: number[] = $derived(
     chosen ? chosen.margins.map((m: number, i: number) => (m < 0.002 ? i : -1)).filter((i: number) => i >= 0) : [],
   );
-  let pool = $state<Decode[]>([]);
+  let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
   const shotTier = (s: Shot) => confidence(s.result.decodes);
   const agreementConfirms = $derived(agree && fam?.status === 'verified' && shots.every((s) => shotTier(s) !== 'low'));
@@ -98,15 +102,11 @@
     return t === 'medium' ? 'likely' : t;
   });
 
-  const pxPerStep = $derived.by(() => {
-    if (!result || !fam) return Infinity;
-    const M = result.M;
-    const s = Math.sqrt(Math.abs(M[0] * M[4] - M[1] * M[3]));
-    return 180 * s * fam.increment * (chosen?.H0 ?? 1);
-  });
-  const tooSmall = $derived(pxPerStep < 1.5);
+  // Height of the blade in the photo's own pixels. Below about 60 px far fewer keys are read right.
+  const bladePx = $derived(result ? 180 * Math.sqrt(Math.abs(result.M[0] * result.M[4] - result.M[1] * result.M[3])) : Infinity);
+  const tooSmall = $derived(bladePx < 60);
   const tiltDeg = $derived(
-    result?.farOffset != null && fam ? (Math.atan(Math.abs(result.farOffset) / fam.thick) * 180) / Math.PI : 0,
+    result?.edges.farOffset != null && fam ? (Math.atan(Math.abs(result.edges.farOffset) / fam.thick) * 180) / Math.PI : 0,
   );
   const tilted = $derived(Math.round(tiltDeg) > 18);
 
@@ -117,7 +117,10 @@
   });
   const usingAlt = $derived(altDiff.length > 0 && codes.join() === chosen?.altCodes?.join());
   const twoReadings = $derived(altDiff.length > 0 && (!edited || usingAlt));
-  const sideFirst = $derived((tier === 'likely' || twoReadings) && shots.length < 2);
+  const retakeFirst = $derived(!confirmedBy && ((tier === 'low' && !twoReadings) || (tooSmall && tier !== 'high')));
+  const sideFirst = $derived((tier === 'likely' || twoReadings) && shots.length < 2 && !retakeFirst);
+  const flaw = $derived([tooSmall ? 'small' : '', tilted ? 'tilted' : ''].filter(Boolean).join(' and '));
+  const cure = $derived([tooSmall ? 'closer' : '', tilted || !tooSmall ? 'from straight above' : ''].filter(Boolean).join(' and ') + (flaw ? '' : ' with the blade sharp'));
   const otherReading = $derived(chosen ? (usingAlt ? chosen.codes : (chosen.altCodes ?? [])) : []);
 
   function switchReading() {
@@ -136,14 +139,15 @@
   const workingLabel = $derived.by(() => {
     if (!modelsReady) return loadPct > 0 && loadPct < 100 ? `Preparing decoder (${loadPct}%)` : 'Preparing decoder…';
     const label = STAGES.find((s) => s[0] === stage)?.[1] ?? 'Reading key';
-    return stage === 'match' && matchPct > 0 ? `${label} (${matchPct}%)` : `${label}…`;
+    return `${label}…`;
   });
 
   const workingPct = $derived.by(() => {
     if (!modelsReady) return Math.max(5, Math.round(loadPct * 0.35));
     const idx = STAGES.findIndex((s) => s[0] === stage);
     if (idx < 0) return 40;
-    if (stage === 'match') return 70 + Math.round(matchPct * 0.3);
+    if (stage === 'match') return 70 + Math.round(matchPct * 0.2);
+    if (stage === 'others') return 95;
     return 40 + idx * 10;
   });
 
@@ -156,18 +160,22 @@
   function reasonText() {
     const weak = weakCuts.length ? `cut${weakCuts.length > 1 ? 's' : ''} ${cutList(weakCuts)}` : '';
     if (agree && chosen === shots[active]?.result.decodes[0]) {
-      return fam?.status !== 'verified' ? 'Provisional spec — depths may be off by 1.' : 'Both sides match, but one photo was a rough read.';
+      return fam?.status !== 'verified' ? 'This key type is not verified yet, so depths may be off by 1.' : 'Both sides match, but one photo was a rough read.';
     }
+    if (tier === 'low' && !twoReadings) {
+      const why = flaw ? `: the key is ${flaw} in this photo` : '';
+      return weak ? `Check ${weak}, or retake ${cure}${why}.` : `Retake ${cure}${why}.`;
+    }
+    const doubt = flaw ? `The key is ${flaw} in this photo. Retake ${cure} to be surer.` : '';
     if (twoReadings) {
       const which = altDiff.length === codes.length ? 'Every cut' : `Cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`;
-      return `${which} could go either way.`;
+      return `${which} could go either way. ${doubt}`.trim();
     }
-    if (tier === 'high') return weak ? `Check ${weak} on the cut gauge.` : '';
-    if (tier === 'likely') return `Check ${weak || 'cuts'} on the cut gauge.`;
-    return weak ? `Check ${weak}, or retake straight down.` : 'Retake straight down with the blade sharp.';
+    const check = weak || tier === 'likely' ? `Check ${weak || 'the cuts'} on the cut gauge.` : '';
+    return `${check} ${doubt}`.trim();
   }
 
-  const rateRow = $derived(phase === 'result' && !confirmedBy ? tier : null);
+  const rateRow = $derived(phase !== 'result' || confirmedBy === 'photos' ? null : confirmedBy ?? (twoReadings ? 'likely' : tier));
 
   function cutList(idx: number[]) {
     const n = idx.map((i) => i + 1);
@@ -230,6 +238,7 @@
     releasePhotos();
     shots = [];
     active = 0;
+    stopReread();
     readingSide = false;
     sideNote = '';
     undoType = null;
@@ -292,7 +301,7 @@
       const duplicate = await samePhoto(shots[0].file, f);
       if (request !== photoRequest) return;
       if (duplicate) {
-        sideNote = 'Same photo — choose a photo of the other side.';
+        sideNote = 'That is the same photo. Choose one of the other side.';
         announce = sideNote;
         return;
       }
@@ -305,9 +314,9 @@
       }
       shots = [...shots, { file: f, url: URL.createObjectURL(f), result: r }];
       const best = probability(shots[0].result.decodes) >= probability(shots[1].result.decodes) ? 0 : 1;
-      if (!edited && familyChoice === 'auto' && selected === null) show(best);
+      if (!edited && !rereading && familyChoice === 'auto' && selected === null) show(best);
       sideNote = '';
-      announce = `${comparisonNote} Showing the ${active === 0 ? 'first' : 'second'} photo.`;
+      announce = agree ? `${comparisonNote} Showing the ${active === 0 ? 'first' : 'second'} photo.` : comparisonNote;
     } catch (e: any) {
       if (request !== photoRequest) return;
       sideNote = `Could not process second photo. ${e.message ?? e}`;
@@ -326,20 +335,28 @@
     chosen = d;
     codes = [...d.codes];
     selected = null;
+    misfit = '';
   }
 
-  let undoType = $state<{ family: string; decode: Decode; codes: number[]; pool: Decode[] } | null>(null);
+  let undoType = $state.raw<{ family: string; decode: Decode; codes: number[]; pool: Decode[]; result: PipelineResult } | null>(null);
   let familyReq = 0;
-  async function onFamily(id: string) {
+  let rereading = $state(false);
+  let rereadingAs = $state('');  // shown once a reading takes long enough to notice
+  let misfit = $state('');
+  async function onFamily(menu: HTMLSelectElement) {
+    const id = menu.value;
     if (!result || !chosen) return;
-    const req = ++familyReq;
+    stopReread();
+    const req = familyReq;
     const forResult = result;
-    const prev = { family: familyChoice, decode: chosen, codes: [...codes], pool };
-    let rows: Decode[] = decodes;
+    const prev = { family: familyChoice, decode: chosen, codes: [...codes], pool, result };
+    let next = shots[active].result;
     if (id !== 'auto') {
       const want = id.startsWith('brand:') ? FAMILIES.filter((f) => f.brand === id.slice(6)).map((f) => f.id) : id;
+      rereading = true;
+      const late = setTimeout(() => { if (req === familyReq) rereadingAs = typeName(id); }, 250);
       try {
-        rows = await decoder.redecode(result.top, result.bot, want, result.pxPerBh, result.farOffset, stampDigits(result), result.head);
+        next = await decoder.redecode(next, want);
       } catch (err) {
         if (req !== familyReq || result !== forResult) return;
         errorText = err instanceof Error ? err.message : String(err);
@@ -347,28 +364,44 @@
         announce = 'The decoder could not finish processing this photo';
         await focusOutcome();
         return;
+      } finally {
+        clearTimeout(late);
+        if (req === familyReq) { rereading = false; rereadingAs = ''; }
       }
     }
     if (req !== familyReq || result !== forResult) return;
-    const next = rows[0];
-    if (!next) {
-      announce = 'That key type does not fit this blade';
+    const [first] = next.decodes;
+    if (!first) {
+      menu.value = familyChoice;
+      announce = misfit = `${typeName(id)} does not fit this blade.`;
       return;
     }
     familyChoice = id;
     undoType = edited && !usingAlt ? prev : null;
-    choose(next);
-    pool = rows;
-    announce = `${familyById(next.family)?.name}, code ${next.codes.join(' ')}`;
+    result = next;
+    choose(first);
+    pool = next.decodes;
+    announce = `${familyById(first.family)?.name}, code ${first.codes.join(' ')}`;
+  }
+
+  const typeName = (id: string) => (id.startsWith('brand:') ? id.slice(6) : familyById(id)?.name ?? 'This type');
+
+  /** Forget a reading as another type that is still under way. */
+  function stopReread() {
+    familyReq++;
+    rereading = false;
+    rereadingAs = '';
+    misfit = '';
   }
 
   function undoTypeChange() {
     if (!undoType) return;
-    familyReq++;
+    stopReread();
     familyChoice = undoType.family;
     chosen = undoType.decode;
     codes = undoType.codes;
     pool = undoType.pool;
+    result = undoType.result;
     undoType = null;
   }
 
@@ -427,6 +460,8 @@
     const blade = Math.hypot(bt[0] - sb[0], bt[1] - sb[1]);
     const sigma = Math.max(0.55 * blade, 0.06 * Math.min(result.width, result.height));
     const request = ++photoRequest;
+    readingSide = false;  // a second photo still being read is dropped
+    sideNote = '';
     picking = true;
     pickNote = '';
     announce = 'Reading the key you picked';
@@ -438,6 +473,7 @@
         announce = pickNote;
         return;
       }
+      stopReread();
       for (const s of shots) if (s !== shot) URL.revokeObjectURL(s.url);
       shots = [{ file: shot.file, url: shot.url, result: r }];
       active = 0;
@@ -523,7 +559,7 @@
     <section class="intake" class:dragging>
       <div class="intro">
         <h1>Read a key's cuts from a photo.</h1>
-        <p class="fine">Lay flat, shoot straight down. Door &amp; padlock keys only.</p>
+        <p class="fine">Lay the key flat, fill the frame, shoot straight down. Door &amp; padlock keys only.</p>
       </div>
       <div class="action">
         {#if isTouch}
@@ -550,7 +586,7 @@
     <section class="problem">
       <div>
         <h1 tabindex="-1" bind:this={outcomeHeading}>{phase === 'nokey' ? 'No key found.' : 'Could not decode photo.'}</h1>
-        <p class="lede small">{phase === 'nokey' ? 'Lay the key flat, keep fingers off the blade, and shoot straight down. Car keys are not supported.' : 'Try again, or reload the page.'}</p>
+        <p class="lede small">{phase === 'nokey' ? 'Lay the key flat, fill the frame, keep fingers off the blade, and shoot straight down. Car keys are not supported.' : 'Try again, or reload the page.'}</p>
         {#if phase === 'error'}<details class="fine"><summary>Details</summary>{errorText}</details>{/if}
         <div class="actions">
           {#if isTouch}
@@ -573,15 +609,15 @@
       </div>
     </section>
   {:else if phase === 'result' && result && chosen && file}
-    <section class="result">
+    <section class="result" aria-busy={rereading}>
       <div class="readout">
         <div class="kind">
-          <select id="family" aria-label="Key type" value={familyChoice} onchange={(e) => onFamily((e.currentTarget as HTMLSelectElement).value)}>
+          <select id="family" aria-label="Key type" value={familyChoice} onchange={(e) => onFamily(e.currentTarget as HTMLSelectElement)}>
             <option value="auto">{familyById(decodes[0].family)?.name} (Auto)</option>
             {#if alternatives.length && familyChoice === 'auto'}
               <optgroup label="Other close matches">
                 {#each alternatives as a}
-                  <option value={a.family}>{familyById(a.family)?.name} — {codeText(a.codes)}</option>
+                  <option value={a.family}>{familyById(a.family)?.name}</option>
                 {/each}
               </optgroup>
             {/if}
@@ -602,9 +638,9 @@
           {/if}
         </div>
 
-        <h1 class="verdict {confirmedBy ? 'confirmed' : tier}" tabindex="-1" bind:this={outcomeHeading}
+        <h1 class="verdict {rereadingAs ? 'high' : confirmedBy ? 'confirmed' : tier}" tabindex="-1" bind:this={outcomeHeading}
           aria-describedby={shots.length === 2 && !agree ? 'comparison' : undefined}>
-          {#if twoReadings}Two readings fit{:else if edited}Edited ({verdictText().toLowerCase()}){:else}{verdictText()}{/if}
+          {#if rereadingAs}Reading as {rereadingAs}…{:else if twoReadings}Two readings fit{:else if edited}Edited ({verdictText().toLowerCase()}){:else}{verdictText()}{/if}
         </h1>
 
         <div class="code {tier}" role="group" aria-label="Bitting code, cut 1 nearest the head">
@@ -615,6 +651,7 @@
               class:changed={c !== chosen.codes[i] && !usingAlt}
               class:differs={twoReadings && altDiff.includes(i)}
               class:sel={selected === i}
+              disabled={rereading}
               role="spinbutton"
               aria-valuenow={c}
               aria-valuemin={fam?.codes[0]}
@@ -630,7 +667,7 @@
         </div>
 
         {#if twoReadings}
-          <button class="alt-reading" onclick={switchReading}
+          <button class="alt-reading" onclick={switchReading} disabled={rereading}
             aria-label={`Switch to ${codeText(otherReading)}, which changes cut${altDiff.length > 1 ? 's' : ''} ${cutList(altDiff)}`}>
             <span class="or">or</span>
             {#each otherReading as c, i}<span class="d" class:differs={altDiff.includes(i)}>{c}</span>{/each}
@@ -650,19 +687,18 @@
           {#if chosen.stamped}<p class="note">Matches stamped code{edited ? ' (before edits)' : ''}.</p>{/if}
           {#if shots.length === 2 && !agree}<p class="note" id="comparison">{comparisonNote}</p>{/if}
           {#if !confirmedBy && reasonText()}<p class="note">{reasonText()}</p>{/if}
-          {#if tooSmall}<p class="note warn-text">Key is small in frame — move closer.</p>{/if}
-          {#if tilted}<p class="note">Tilted ~{Math.round(tiltDeg)}° — shoot straight down.</p>{/if}
+          {#if misfit}<p class="note warn-text">{misfit}</p>{/if}
         </div>
       </div>
 
       <div class="controls">
         {#if sideFirst}{@render sides()}{/if}
         <div class="actions">
-          {#if tier === 'low' && !twoReadings}
-            <button class={sideFirst ? 'secondary' : 'primary'} onclick={isTouch ? takePhoto : chooseFile}>Retake photo</button>
-            <button class="secondary" onclick={copy}>{copied ? 'Copied' : edited ? 'Copy edited' : 'Copy'}</button>
+          {#if retakeFirst}
+            <button class="primary" onclick={isTouch ? takePhoto : chooseFile}>{tooSmall ? 'Retake closer' : 'Retake photo'}</button>
+            <button class="secondary" onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited ? 'Copy edited' : 'Copy'}</button>
           {:else}
-            <button class={sideFirst ? 'secondary' : 'primary'} onclick={copy}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
+            <button class={sideFirst ? 'secondary' : 'primary'} onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
             <button class="secondary" onclick={isTouch ? takePhoto : chooseFile}>New photo</button>
           {/if}
         </div>
@@ -689,11 +725,11 @@
 
         {#if evidence === 'photo'}
           {#key file}
-            <PhotoView {file} M={result.M} decode={chosen} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
+            <PhotoView {file} M={readOn!.M} decode={chosen} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
               onpick={pickKey} {picking} {pickNote} />
           {/key}
         {:else}
-          {#key result}<GaugeStrip crop={result.crop} top={result.top} decode={chosen} {codes} {selected} weak={weakCuts}
+          {#key result}<GaugeStrip crop={readOn!.crop} top={readOn!.top} decode={chosen} {codes} {selected} weak={weakCuts}
             onselect={(i: number) => { selected = i; selectedFrom = 'gauge'; }}
             onpick={(i: number, c: number) => { codes[i] = c; announce = `Cut ${i + 1} set to ${c}`; }} />{/key}
           {#if isNarrow && selectedFrom === 'gauge'}<div class="below-gauge">{@render stepper()}</div>{/if}
@@ -731,10 +767,11 @@
 
     <h3>Exact-match accuracy</h3>
     <dl class="rates">
-      <dt>Wild online photos ({RATES.photos} photos, auto type)</dt><dd>{RATES.auto}%</dd>
-      <dt class="sub">with key type selected</dt><dd>{RATES.given}%</dd>
+      <dt>Photos found online ({RATES.photos}), key type found by the app</dt><dd>{RATES.auto}%</dd>
+      <dt class="sub">with the key type picked</dt><dd>{RATES.given}%</dd>
+      <dt class="sub" class:current={rateRow === 'stamp'}>marked Matches stamp</dt><dd class:current={rateRow === 'stamp'}>{RATES.stamp}%</dd>
       <dt class="sub" class:current={rateRow === 'high'}>marked Likely</dt><dd class:current={rateRow === 'high'}>{RATES.high}%</dd>
-      <dt class="sub" class:current={rateRow === 'likely'}>marked Uncertain</dt><dd class:current={rateRow === 'likely'}>{RATES.medium}%</dd>
+      <dt class="sub" class:current={rateRow === 'likely'}>marked Uncertain or Two readings fit</dt><dd class:current={rateRow === 'likely'}>{RATES.medium}%</dd>
       <dt class="sub" class:current={rateRow === 'low'}>marked Rough estimate</dt><dd class:current={rateRow === 'low'}>{RATES.low}%</dd>
       <dt>Clear top-down photos (KeyNet, 368 photos)</dt><dd>99%</dd>
     </dl>
@@ -816,6 +853,8 @@
     background: var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%2345423b' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.85rem center;
   }
 
+  :is(.code, .alt-reading, .facts, .evidence) { transition: opacity 0.15s; }
+  .result[aria-busy='true'] :is(.code, .alt-reading, .facts, .evidence) { opacity: 0.35; transition-delay: 0.25s; }
   .verdict { font-size: 0.95rem; letter-spacing: 0; margin: 0 0 0.75rem; display: flex; align-items: center; gap: 0.5rem; font-weight: 600; }
   .verdict::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none; }
   .verdict.confirmed { color: var(--good); }

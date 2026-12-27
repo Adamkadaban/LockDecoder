@@ -1,17 +1,24 @@
 // Main-thread client for the inference worker.
-import { FAMILIES, FULL_FAMILIES, type Decode, withHead } from './decode';
-import type { Focus, PipelineResult } from './infer.worker';
-import type { DecodeReply } from './decode.worker';
+import { COMMON, FAMILIES, type Decode, type Edges, SHORTLIST, familyById, misplaced, probability, shortlist } from './decode';
+import type { Pt } from './geometry';
+import type { Focus, PipelineResult, Reread } from './infer.worker';
+import type { DecodeReply, DecodeRequest } from './decode.worker';
 
 type Listener = (msg: any) => void;
 
-// A type whose fit to the traced edge is this close to the best one, and whose cuts match the code
-// stamped on the head, is shown first.
-const STAMP_FAMILY_GAP = 0.01;
-// Types checked against a stamped code: any with that many cuts whose fit is within STAMP_WINDOW of the
-// best (a stamped type must come within STAMP_FAMILY_GAP to lead, and its full fit can beat a quick one).
-const STAMP_WINDOW = 0.02;
-const STAMP_CHECKS = 8;
+// What a match with the code stamped on the head is worth against another type's score (a log-probability): about one
+// wrong type in 150 fits given digits as well as its own best code.
+const STAMP_WORTH = 5;
+
+// A reading less likely than DOUBT may come from the wrong place: overlapping keys, a padlock's shackle, a box's edge. The
+// photo's other places that look like a blade are then read as well, and the one that scores best is taken if it leads by
+// OTHER_LEAD, a log-probability (train/pipeline.py steps).
+const DOUBT = 0.6, OTHER_LEAD = 3;
+
+/** Which key types to consider: one, several (a brand's), or all. */
+export type Choice = string | string[] | undefined;
+
+const wantTail = (family: Choice) => typeof family === 'string' && familyById(family)?.stop === 'tip';
 
 /** Digit strings read on the head, most confident first. */
 export function stampDigits(res: PipelineResult): string[] {
@@ -31,7 +38,7 @@ export class Decoder {
   private listeners: Listener[] = [];
   /** Durations of the last decode's passes (ms) and the pool size, for the ?debug readout. */
   lastPasses: Record<string, number> = {};
-  private onEdges = new Map<number, (m: { top: Float64Array; bot: Float64Array; pxPerBh: number; farOffset: number | null; head: number[] | null }) => void>();
+  private onEdges = new Map<number, (e: Edges) => void>();
   ready: Promise<string>;
   /** Model session creation and warm-up times (ms), for the ?debug readout. */
   initTimings: Record<string, number> = {};
@@ -63,13 +70,13 @@ export class Decoder {
         if (worker !== this.worker) return;
         const m = e.data;
         if (m.type === 'ready') { this.initTimings = m.initTimings ?? {}; backend = m.backend; resolve(m.backend); }
-        else if (m.type === 'edges') this.onEdges.get(m.id)?.(m);
+        else if (m.type === 'edges') this.onEdges.get(m.id)?.(m.edges);
         else if (m.type === 'fatal' || (m.type === 'error' && m.id === undefined)) fail(m.message, m.backend);
         else if (m.id !== undefined && this.pending.has(m.id)) {
           const p = this.pending.get(m.id)!;
           this.pending.delete(m.id);
           if (m.type === 'error') p.reject(new WorkerError(m.message, m.backend));
-          else p.resolve(m.type === 'decoded' ? m.decodes : m.result);
+          else p.resolve(m.result);
         }
         for (const l of this.listeners) l(m);
       };
@@ -86,23 +93,39 @@ export class Decoder {
   private onCpu(): Promise<string> {
     if (!this.cpu) {
       this.worker.terminate();
+      const lost = new WorkerError('The models moved to the CPU.', 'webgpu');
+      for (const p of this.pending.values()) p.reject(lost); // each request is repeated by whoever made it (retried)
+      this.pending.clear();
       this.cpu = this.start(true);
     }
     return this.cpu;
   }
 
-  on(l: Listener) { this.listeners.push(l); }
-
-  /** Locate, read and decode a photo. With focus (a tapped point in image px), the key nearest the
-   * point is read (infer.worker locate). A read that fails on the GPU is repeated once on the CPU. */
-  async run(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
+  /** A read that fails on the GPU is repeated once on the CPU. */
+  private async retried<T>(read: () => Promise<T>): Promise<T> {
     try {
-      return await this.runOnce(file, family, focus);
+      return await read();
     } catch (e) {
       if (!(e instanceof WorkerError) || e.backend !== 'webgpu') throw e;
       await this.onCpu();
-      return this.runOnce(file, family, focus);
+      return read();
     }
+  }
+
+  on(l: Listener) { this.listeners.push(l); }
+
+  /** Locate, read and decode a photo. With focus (a tapped point in image px), the key nearest the
+   * point is read (infer.worker locate). */
+  async run(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
+    return this.retried(() => this.runOnce(file, family, focus));
+  }
+
+  /** One request to the inference worker. */
+  private ask<T>(message: object, transfer: Transferable[] = [], id = this.nextId++): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker.postMessage({ ...message, id }, transfer);
+    });
   }
 
   private async runOnce(file: Blob, family?: string, focus?: Focus): Promise<PipelineResult> {
@@ -114,44 +137,68 @@ export class Decoder {
     const stamp = new Promise<string[]>((r) => (giveStamp = r));
     let decoding: Promise<Decode[]> | null = null;
     let t0 = 0;
-    this.onEdges.set(id, (m) => {
+    this.onEdges.set(id, (e) => {
       for (const l of this.listeners) l({ type: 'stage', name: 'match' });
       t0 = performance.now();
-      decoding = this.redecode(m.top, m.bot, family, m.pxPerBh, m.farOffset, stamp, m.head);
+      decoding = this.match(e, family, stamp);
       decoding.catch(() => {});
     });
     let res: PipelineResult;
     try {
-      res = await new Promise((resolve, reject) => {
-        this.pending.set(id, { resolve, reject });
-        this.worker.postMessage({ type: 'run', id, bitmap, family, focus }, [bitmap]);
-      });
+      res = await this.ask<PipelineResult>({ type: 'run', bitmap, family, focus, wantTail: wantTail(family) }, [bitmap], id);
     } catch (e) {
       giveStamp([]);
       throw e;
     } finally {
       this.onEdges.delete(id);
     }
-    if (res.pxPerBh > 0) {
-      giveStamp(stampDigits(res));
-      if (!decoding) {
-        for (const l of this.listeners) l({ type: 'stage', name: 'match' });
-        t0 = performance.now();
-        decoding = this.redecode(res.top, res.bot, family, res.pxPerBh, res.farOffset, stampDigits(res), res.head);
-      }
-      res.decodes = await decoding;
-      res.timings.decode = performance.now() - t0;
-      for (const [k, v] of Object.entries(this.lastPasses)) res.timings[`decode.${k}`] = v;
-      res.timings.workers = this.poolSize();
-    }
+    if (!res.found) return res;
+    giveStamp(stampDigits(res));
+    res = await this.compare(await this.settle(res, (await decoding) ?? [], family), family);
+    res.timings.decode = performance.now() - t0;
+    for (const [k, v] of Object.entries(this.lastPasses)) res.timings[`decode.${k}`] = v;
+    res.timings.workers = this.poolSize();
     return res;
   }
 
-  // Decoder pool: each family is fitted independently (the exact search takes ~0.5 s per family on a
-  // desktop core), so families are spread over a few workers and the results ranked by score.
+  /** The result with its readings. If the best one puts the key somewhere else than the crop did, the photo is read
+   * again from there: the networks do best on keys that fill the crop the way they do in training. */
+  private async settle(res: PipelineResult, rows: Decode[], family: Choice): Promise<PipelineResult> {
+    const place = rows.length ? misplaced(rows[0]) : null;
+    if (place) {
+      const next = await this.ask<Reread | null>({ type: 'again', photo: res.photo, M: res.M, place, wantTail: wantTail(family) });
+      if (next) {
+        const better = await this.match(next.edges, family, next.stamp.map((s) => s.digits));
+        if (better.length) return { ...res, ...next, decodes: better };
+      }
+    }
+    return { ...res, decodes: rows };
+  }
+
+  /** The result, or that of another place in the photo if it is doubtful and the other one scores clearly better. */
+  private async compare(res: PipelineResult, family: Choice): Promise<PipelineResult> {
+    if (res.decodes[0]?.stamped || probability(res.decodes) >= DOUBT) return res;
+    for (const l of this.listeners) l({ type: 'stage', name: 'others' });
+    let best = res, first = res.decodes.length ? res.decodes[0].util + OTHER_LEAD : -Infinity;
+    for (const pts of await this.ask<Pt[][]>({ type: 'others', photo: res.photo })) {
+      const next = await this.ask<Reread | null>({ type: 'place', photo: res.photo, pts, wantTail: wantTail(family) });
+      if (!next) break;
+      const other = await this.settle({ ...res, ...next, landmarks: pts }, await this.match(next.edges, family, next.stamp.map((s) => s.digits)), family);
+      if (other.decodes.length && other.decodes[0].util > first) { best = other; first = other.decodes[0].util; }
+    }
+    return best;
+  }
+
+  /** Read a photo's edges as another key type (one, or the best of several). A worker that had to move to the CPU no longer
+   * has the photo, so then the edges are not read again from a better crop. */
+  async redecode(res: PipelineResult, family: Choice): Promise<PipelineResult> {
+    return this.retried(async () => this.compare(await this.settle(res, await this.match(res.edges, family, stampDigits(res)), family), family));
+  }
+
+  // Decoder pool: every key type is matched independently, so they are spread over a few workers.
   private pool: Worker[] = [];
   private poolPending = new Map<number, {
-    worker: Worker; resolve: (rows: Decode[]) => void; reject: (error: Error) => void;
+    worker: Worker; resolve: (reply: DecodeReply) => void; reject: (error: Error) => void;
   }>();
 
   private poolWorker(i: number): Worker {
@@ -162,7 +209,7 @@ export class Decoder {
         if (!request) return;
         this.poolPending.delete(data.id);
         if ('error' in data) request.reject(new Error(data.error));
-        else request.resolve(data.decodes);
+        else request.resolve(data);
       };
       w.onerror = (e) => this.failWorker(i, w, e.message || 'The matching worker stopped unexpectedly.');
       w.onmessageerror = () => this.failWorker(i, w, 'The matching worker returned an unreadable response.');
@@ -186,10 +233,10 @@ export class Decoder {
   // worker under memory pressure): fail rather than wait forever. A slow phone needs seconds per type.
   private static readonly REQUEST_TIMEOUT_MS = 180_000;
 
-  private request(w: number, payload: object): Promise<Decode[]> {
+  private request(w: number, payload: Omit<DecodeRequest, 'id'>): Promise<DecodeReply> {
     const id = this.nextId++;
     const worker = this.poolWorker(w);
-    return new Promise<Decode[]>((resolve, reject) => {
+    return new Promise<DecodeReply>((resolve, reject) => {
       const timer = setTimeout(() => this.failWorker(w, worker, 'The matching worker stopped responding.'), Decoder.REQUEST_TIMEOUT_MS);
       const done = <T>(f: (v: T) => void) => (v: T) => { clearTimeout(timer); f(v); };
       this.poolPending.set(id, { worker, resolve: done(resolve), reject: done(reject) });
@@ -206,86 +253,49 @@ export class Decoder {
     return Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   }
 
-  /** Run one request per family over the pool; results in family order. `pin` sends each family to
-   * the worker that already holds its coarse search for this photo; `used` records where each ran. */
-  private async poolMap(ids: string[], msg: (fam: string) => object,
-    opts: { pin?: Map<string, number>; used?: Map<string, number>; onDone?: () => void } = {}): Promise<Decode[][]> {
-    const n = Math.min(this.poolSize(), ids.length);
-    const out: Decode[][] = new Array(ids.length);
-    const queues: number[][] = Array.from({ length: n }, () => []);
-    if (opts.pin) ids.forEach((id, i) => queues[(opts.pin!.get(id) ?? i) % n].push(i));
+  /** One request per key type over the pool; replies in the order of `ids`. */
+  private async poolMap(ids: string[], request: (family: string) => Omit<DecodeRequest, 'id'>, onDone: () => void): Promise<DecodeReply[]> {
+    const out: DecodeReply[] = new Array(ids.length);
     let shared = 0;
-    const next = (w: number) => (opts.pin ? queues[w].shift() : shared < ids.length ? shared++ : undefined);
     const run = async (w: number) => {
-      for (let i = next(w); i !== undefined; i = next(w)) {
-        out[i] = await this.request(w, msg(ids[i]));
-        opts.used?.set(ids[i], w);
-        opts.onDone?.();
+      for (let i = shared++; i < ids.length; i = shared++) {
+        out[i] = await this.request(w, request(ids[i]));
+        onDone();
       }
     };
-    await Promise.all(Array.from({ length: n }, (_, w) => run(w)));
+    await Promise.all(Array.from({ length: Math.min(this.poolSize(), ids.length) }, (_, w) => run(w)));
     return out;
   }
 
-  /** Decode with one key type (`family`), the best of several (`family` an array, e.g. one brand's
-   * types), or every type in the catalog (no `family`). */
-  async redecode(top: Float64Array, bot: Float64Array, family?: string | string[], pxPerBh?: number,
-    farOffset: number | null = null, stampIn: string[] | Promise<string[]> = [], head: number[] | null = null): Promise<Decode[]> {
-    // Each worker keeps the coarse searches it ran for this token, so the second pass and any stamp
-    // check reuse them instead of searching again (the results are identical).
-    const token = this.nextId++;
-    const used = new Map<string, number>();
-    let stamp: string[] = [];
-    const fixed = (fam: string) => this.poolMap([fam], (f) => ({ top, bot, family: f, pxPerBh, farOffset, stamp, token }), { pin: used })
-      .then((r) => r[0]);
-    if (typeof family === 'string') {
-      stamp = await stampIn;
-      return fixed(family);
-    }
-    // As decode() in lib/decode.ts without a fixed family: rank families by coarse fit error, refine
-    // the best FULL_FAMILIES fully and the rest from one coarse start.
-    const ids = family ?? FAMILIES.map((f) => f.id);
+  /** Readings of traced edges, best first: of one key type, or of the likeliest of several or all types. */
+  private async match(edges: Edges, family: Choice, stampIn: string[] | Promise<string[]>): Promise<Decode[]> {
+    // Each worker keeps the coarse searches it ran for this token and reuses them (the results are identical).
+    const token = this.nextId++, ids = typeof family === 'string' ? [family] : family ?? FAMILIES.map((f) => f.id);
     let done = 0;
-    const tick = () => { done++; for (const l of this.listeners) l({ type: 'matchProgress', p: done / (2 * ids.length) }); };
-    const tc = performance.now();
-    const coarse = await this.poolMap(ids, (fam) => ({ top, bot, family: fam, pxPerBh, farOffset, coarseOnly: true, token }),
-      { used, onDone: tick });
-    this.lastPasses = { coarse: performance.now() - tc };
-    const order = ids.map((id, i) => [coarse[i][0]?.err ?? 9, id] as [number, string]).sort((a, b) => a[0] - b[0]);
-    const full = new Set(order.slice(0, FULL_FAMILIES).map((o) => o[1]));
-    // Longest jobs first on a shared queue, so a full search never waits behind quick ones on a busy
-    // worker; a worker without a type's coarse search repeats it, which is cheap.
-    const second = [...order.map((o) => o[1]).filter((id) => full.has(id)), ...order.map((o) => o[1]).filter((id) => !full.has(id))];
-    const tf = performance.now();
-    const res2 = await this.poolMap(second, (fam) => ({ top, bot, family: fam, pxPerBh, farOffset, quick: !full.has(fam), token }),
-      { used, onDone: tick });
-    this.lastPasses.full = performance.now() - tf;
-    const rows = withHead(res2.flat().sort((a, b) => b.util - a.util), head);
-    const fit = Math.min(...rows.map((r) => r.score));
-    stamp = await stampIn;
-    if (!stamp.length || !rows.length) return rows;
-    // A code stamped on the head: check it against the best type and the types with that many cuts that
-    // fit nearly as well (a padlock's stamped code can name a type that ranks below several
-    // similar-looking ones). The same digits can be valid for several types, so the best stamped fit
-    // wins; a type whose unconstrained fit is already worse cannot beat it. A stamped type within
-    // STAMP_FAMILY_GAP of the best leads.
+    const total = ids.length + Math.min(ids.length, SHORTLIST + COMMON.length);
+    const tick = () => { done++; for (const l of this.listeners) l({ type: 'matchProgress', p: Math.min(1, done / total) }); };
+    const read = async (which: string[], stamp?: string[]) => (await this.poolMap(which, (f) => ({ token, edges, family: f, stamp }), tick))
+      .map((r) => (r as { decode: Decode | null }).decode).filter((r): r is Decode => r !== null).sort((a, b) => b.util - a.util);
+    if (ids.length === 1) return read(ids, await stampIn);
+    let t = performance.now();
+    const rough = (await this.poolMap(ids, (f) => ({ token, edges, family: f, rough: true }), tick)).map((r, i) => ({ id: ids[i], err: (r as { err: number }).err }));
+    this.lastPasses = { coarse: performance.now() - t };
+    t = performance.now();
+    const rows = await read(shortlist(rough, edges));
+    this.lastPasses.full = performance.now() - t;
+    // A stamp that is only part of the code already read (a digit worn or out of the picture) agrees with it.
+    const part = (s: string) => s.length < rows[0].codes.length && rows[0].codes.join('').includes(s);
+    const stamp = rows.length ? (await stampIn).filter((s) => !part(s)) : [];
+    if (!stamp.length) return rows;
+    // A code stamped on the head: check it against the best type and every type with that many cuts (the same digits can
+    // be valid for several, and the right one may not have made the shortlist). The likeliest type that matches it leads,
+    // unless the best reading is likelier still.
     const lens = new Set(stamp.map((s) => s.length));
-    const check = [rows[0], ...rows.filter((r) => r !== rows[0] && r.score <= fit + STAMP_WINDOW
-      && lens.has(FAMILIES.find((f) => f.id === r.family)!.pins)).slice(0, STAMP_CHECKS)];
-    let found: Decode | null = null;
-    for (const r of check) {
-      if (found && r.score >= found.score) continue;
-      const [s] = withHead(await fixed(r.family), head);
-      if (s?.stamped && (!found || s.score < found.score)) found = s;
-    }
-    if (found) {
-      const i = rows.findIndex((x) => x.family === found!.family);
-      rows[i] = found;
-      if (i === 0 || found.score <= fit + STAMP_FAMILY_GAP) {
-        rows.splice(i, 1);
-        rows.unshift(found);
-      }
-    }
-    return rows;
+    const others = rough.filter((r) => r.id !== rows[0].family && lens.has(familyById(r.id)!.pins)).sort((a, b) => a.err - b.err);
+    const found = (await read([rows[0].family, ...others.map((r) => r.id)], stamp)).filter((r) => r.stamped)[0];
+    if (!found) return rows;
+    const rest = rows.filter((r) => r.family !== found.family);
+    if (found.util + STAMP_WORTH >= rows[0].util) return [{ ...found, util: Math.max(found.util, rows[0].util) }, ...rest];
+    return [...rest, found].sort((a, b) => b.util - a.util);
   }
 }

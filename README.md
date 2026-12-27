@@ -10,10 +10,11 @@ Photograph a house or padlock key to read its key type and bitting code. Runs en
 
 ## How it works
 
-1. **Locate** the blade landmarks (shoulder, back, tip) with a ConvNeXt-Tiny detector, zooming in for a second pass on small keys.
+1. **Locate** the blade landmarks (shoulder, back, tip) with a ConvNeXt-Tiny detector, zooming in for a second pass on small keys and searching parts of the photo when nothing looks like a blade.
 2. **Straighten** the blade from the full-resolution photo into a canonical strip perpendicular to the blade back.
 3. **Trace** the near- and far-face blade edges with a distilled U-Net (`32 MB`), estimating and correcting long-axis tilt from the far-face offset.
-4. **Decode** the cut profile against [`engine/catalog.json`](engine/catalog.json) with an exact Viterbi DP (WebAssembly SIMD across web workers), plus optional on-device OCR for stamped bow codes and second-side verification.
+4. **Measure** the key's size with a second network (`37 MB`) that knows where the grooves, shoulder and tip belong. Most misread keys were read one step too deep or too shallow throughout, and the size is what decides that.
+5. **Decode** the cut profile against [`engine/catalog.json`](engine/catalog.json) with an exact Viterbi DP (WebAssembly SIMD across web workers), plus optional on-device OCR for stamped bow codes and second-side verification.
 
 ## Supported keys
 
@@ -26,23 +27,22 @@ Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18
 
 ## Accuracy
 
-Exact whole-key accuracy (every cut right) for the shipped `v1.6.0` models (`locator v8` + `reader s5` + `head v1`). Per-type tables are in [`results/`](results/).
+Exact whole-key accuracy (every cut right) for the shipped `v1.7.0` models (`locator v8` + `reader s6` + `ruler v1` + `head v1`). Per-type tables are in [`results/`](results/).
 
 | Dataset | Samples | Auto | Type given |
 |---|---:|---:|---:|
+| Photos found online, kept out of development | 119 | 70.6% | 73.1% |
 | KeyNet (real Schlage SC1, 512 px) | 368 | 99.7% | 99.7% |
-| Synthetic clear renders (16 types) | 1,586 | 98.3% | 99.4% |
-| Synthetic handheld renders (up to 15° tilt) | 1,589 | 97.4% | 98.8% |
-| Synthetic tilted renders (0–30° tilt) | 1,593 | 87.1% | 92.8% |
-| Synthetic hard renders (glare, touching keys, finishes) | 400 | 87.0% | 93.8% |
-| American Lock renders (5- and 6-pin) | 198 | 98.5% | 99.0% |
+| Renders with true blanks (17 types, any tilt) | 298 | 73.2% | 89.9% |
 
-Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. Casual photos are much harder than these sets: on 70 labelled photos found online and kept out of development, 49% were read exactly automatically and 54% with the key type picked. Real-photo coverage outside Schlage SC1 is still limited.
+The online photos are what people post: video frames, listings and forum pictures, many of them tilted, small or blurred. They were read in the app itself, stamped codes included, and `v1.6.0` read 43.7% and 52.9% of them. They come from 65 sources, so the automatic figure could be anywhere from 60% to 80% (95% interval).
+
+Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 23 of 26 cases, Rough estimates in 7 of 21. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
 
 ## Run locally
 
 ```bash
-gh release download v1.6.0 --pattern '*.onnx' --dir web/public/models
+gh release download v1.7.0 --pattern '*.onnx' --dir web/public/models
 cd web
 npm install
 npm run dev
@@ -56,4 +56,4 @@ npm run dev
 
 ## License
 
-Code, documentation, and trained locator/reader models are [MIT licensed](LICENSE). Third-party assets and dependencies keep their own licenses; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Decode only keys you own or are authorized to copy.
+Code, documentation, and trained models are [MIT licensed](LICENSE). Third-party assets and dependencies keep their own licenses; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Decode only keys you own or are authorized to copy.

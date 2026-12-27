@@ -104,10 +104,12 @@ def main():
         random.Random(0).shuffle(val_files)
         dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p, degrade=args.degrade), batch_size=args.bs,
                         num_workers=8, drop_last=True, prefetch_factor=4, pin_memory=True)
-        for x, pts in dl:
+        for x, pts, others in dl:
             x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)
             pts = pts.to(device)
             target = heatmaps(pts, HM, sigma=2.0)
+            for k in range(others.shape[1]):
+                target = torch.maximum(target, heatmaps(others[:, k].to(device), HM, sigma=2.0))
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 hm = fwd(x)
             hm = hm.float()

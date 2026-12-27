@@ -16,19 +16,24 @@ try {
   await server.ssrLoadModule('/scripts/parity.ts');
   const py = JSON.parse(await readFile(input, 'utf8'));
   const ts = new Map(JSON.parse(await readFile(out, 'utf8')).map((r) => [r.name, r]));
-  let bad = 0;
+  let bad = 0, ms = 0, util = 0;
+  const far = (a, b) => (a && b ? Math.max(...a.map((v, i) => Math.abs(v - b[i]))) : a || b ? 9 : 0);
   for (const c of py) {
-    const t = ts.get(c.name);
-    const autoPy = c.py_auto[0] ? `${c.py_auto[0][0]} ${c.py_auto[0][1].join('')}` : '-';
-    const autoTs = t.auto[0] ? `${t.auto[0][0]} ${t.auto[0][1].join('')}` : '-';
-    const ok = autoPy === autoTs && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null) && c.py_tier === t.tier
-      && Math.abs(c.py_p - t.p) < 0.01;
+    const t = ts.get(c.name), one = (r) => (r ? r[0] + ' ' + r[1].join('') : '-');
+    ms += t.ms_auto;
+    if (c.py_auto[0] && t.auto[0]) util = Math.max(util, Math.abs(c.py_auto[0][2] - t.auto[0][2]));
+    const ok = one(c.py_auto[0]) === one(t.auto[0]) && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null)
+      && JSON.stringify(c.py_alt ?? null) === JSON.stringify(t.alt ?? null) && c.py_tier === t.tier && Math.abs(c.py_p - t.p) < 0.01
+      && far(c.py_stations, t.stations) < 1e-6 && far(c.py_margins, t.margins) < 1e-4;
     if (!ok) {
       bad++;
-      console.log(`MISMATCH ${c.name}: auto ${autoPy} / ${autoTs}, given ${c.py_given} / ${t.given}, tier ${c.py_tier} / ${t.tier}, probability ${c.py_p} / ${t.p}`);
+      console.log('MISMATCH', c.name, 'auto', one(c.py_auto[0]), '/', one(t.auto[0]), 'given', c.py_given?.join(''), '/', t.given?.join(''), 'runner-up',
+        c.py_alt?.join(''), '/', t.alt?.join(''), 'tier', c.py_tier, '/', t.tier, 'probability', c.py_p.toFixed(4), '/', t.p.toFixed(4),
+        'stations', far(c.py_stations, t.stations).toExponential(1), 'margins', far(c.py_margins, t.margins).toExponential(1));
     }
   }
-  console.log(`${py.length - bad} of ${py.length} cases agree (automatic decode, type-given decode, tier and probability)`);
+  console.log(py.length - bad, 'of', py.length, 'cases agree (automatic and type-given reading, runner-up, tier, probability, cut positions and margins);',
+    'largest score difference', util.toExponential(1) + ';', Math.round(ms / py.length), 'ms per automatic reading on one thread');
   process.exitCode = bad ? 1 : 0;
 } finally {
   await server.close();

@@ -49,14 +49,13 @@ def head_crop(img, M):
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    PL.CACHE_ONLY = True
     P = PL.Pipeline()
     labels = {}
     for m in json.loads((ROOT / "data/keynet/meta.json").read_text()):
         for side in ("obverse", "reverse"):
             name = f"{m['id']:03d}_{side}"
             img = cv2.imread(str(ROOT / f"data/keynet/png/{name}.png"))
-            o = P.run(img)
+            o = P.run(img, family="SC1")
             if not np.isfinite(o["top"]).any():
                 continue
             cv2.imwrite(str(out / f"{name}.png"), head_crop(img, o["M"]))

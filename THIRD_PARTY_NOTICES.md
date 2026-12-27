@@ -1,6 +1,6 @@
 # Third-party notices
 
-LockDecoder's own code, documentation, drawings and trained locator and reader models are released
+LockDecoder's own code, documentation, drawings and trained models are released
 under the MIT license ([`LICENSE`](LICENSE)). The files below come from others and keep their own
 licenses; the MIT license does not apply to them.
 
@@ -16,6 +16,11 @@ licenses; the MIT license does not apply to them.
   Chin Yu, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). In the
   screenshots LockDecoder has rotated and cropped it and drawn over it. The rest of each screenshot
   is LockDecoder's.
+- **`engine/blanks.json`**: cross-sections and outlines of Kwikset, Schlage, Master Lock and BEST blanks from
+  [keygen](https://github.com/ervanalb/keygen), moved to LockDecoder's coordinates by `engine/import_blanks.py`.
+  Dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). In
+  `engine/blanks_measured.json` the American Lock and Lockwood cross-sections started from other CC0 models of the same
+  kind, named there; the rest are LockDecoder's own measurements.
 - **`data/keynet/meta.json`**: the bittings of the KeyNet keys (same source and license), with
   LockDecoder's split of the keys.
 
@@ -41,10 +46,11 @@ The web app serves this file and the license texts under `licenses/`.
 - Renders: Blender scenes lit and textured with CC0 HDRIs and textures from
   [Poly Haven](https://polyhaven.com), listed in `data/assets*/MANIFEST.txt`.
 - KeyNet v1.0.0 (CC BY 4.0, as above): its photos, and labels fitted to them, trained and evaluated
-  the locator and reader of every release.
+  the models of every release.
 - 62 openly licensed photos (CC0, public domain, CC BY and CC BY-SA) from Wikimedia Commons, Openverse
-  and Open Images helped train the locator of releases v1.4.0 to v1.6.0. They are credited in
-  [training-photo-credits.md](licenses/training-photo-credits.md) and are not redistributed.
+  and Open Images helped train the locator since release v1.4.0, and 51 of them the reader of release
+  v1.7.0. They are credited in [training-photo-credits.md](licenses/training-photo-credits.md) and are not
+  redistributed.
 - Labelled photos found online are used for evaluation only and are not redistributed. The models of
   release v1.3.0 were fine-tuned on some of them, which are not openly licensed; that release is
   withdrawn and should not be used or redistributed.

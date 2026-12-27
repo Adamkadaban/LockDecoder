@@ -1,12 +1,18 @@
-"""Choose between the codes that fit a traced edge.
+"""Choose between the codes that fit a traced edge, and between key types.
 
 The exact search (dpdecode.py) finds codes whose shape matches the edge. On real photos what separates
 the right one from the rest is rarely the shape: the whole key reads a fraction of a depth step high or
-low, or the error grows along the blade or with depth, because of tilt, perspective and how the key was
-cut. Every plausible code is therefore scored on those errors separately, with weights learned by
-fit_rank.py: how far off the depth scale would be by the cut spacing and by the blade height, the two
-slopes, what is left once those are removed, and the fit itself. The scores of all key types share one
-scale, so exp(score), normalised, is the probability of each code.
+low, because of tilt, perspective, blur and how the key was cut. Every plausible code is therefore scored
+on how well its shape fits and on what up to two rulers say about its depth:
+
+  height    the uncut blade behind the shoulder
+  ruler     where the grooves and everything else in the picture put the edge (calib.py)
+
+A code that is a step too deep throughout also makes the deep and shallow cuts look too close together
+("contrast"), and one that is wrong in some cuts only disagrees with the ruler's reading of those cuts ("pattern").
+
+Each code counts once, at its best alignment. The best code of every type then competes with those of the
+other types (type_features). Both sets of weights are learned by fit_rank.py.
 
 Mirrored in web/src/lib/rank.ts.
 """
@@ -17,37 +23,58 @@ import decode as D
 SEEN = 14          # codes of the exact search taken as they are
 SCALES = np.arange(0.84, 1.161, 0.01)  # depth scales tried when reading codes straight off the cut heights
 SLOPES = (-0.35, 0.0, 0.35)            # and slopes along the blade (depth steps from the middle to the tip)
-FEATURES = ("spacing", "height", "spacing^2", "height^2", "spacing*height", "slope along^2", "slope depth^2", "rest^2",
-            "edge", "search", "shoulder^2", "perspective^2", "worst cut", "type", "unranked", "head")
-# Fitted by fit_rank.py; the head weight applies to the log-probability of the key's head (head.py).
-WEIGHTS = np.array([-0.1593, 0.3454, -0.6689, -0.2018, -0.2261, 0.0000, -0.8985, -4.2374, -1.1847, -0.5803, -0.5311, -0.3167, -0.0915, -2.2790, -0.4115, 1.0000])
+NEGLIGIBLE = 12.0  # codes that score this much below the best one (a probability ratio of 160,000) are left out
 
+FEATURES = ("rest", "search", "perspective", "profile", "contrast", "pattern", "height", "ruler", "no height")
+WEIGHTS = np.array([-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138])
+TYPE_FEATURES = ("code", "tip far", "shoulder", "more cuts", "rare", "head", "grooves", "one side")
+TYPE_WEIGHTS = np.array([0.730, -1.219, -0.056, 1.119, -2.057, 1.000, 0.486, -0.536])
+
+# Steps each ruler reads too deep at the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
+# blade, then for the ruler on a key seen from the back and from the front (tip to the right, cuts up): the grooves
+# of the two faces do not lie exactly where the ruler learned them.
+CENTRES = {"SC": (0.10, 0.09, 0.19), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00)}
+CONTRAST = -0.025  # share of a step by which deep cuts read shallower than they are, per step of depth: a median too
 # Copies are sold with plastic, printed and off-brand heads, so no head rules a type out: its probability
 # never counts as less than this.
-HEAD_FLOOR = 0.15
+HEAD_FLOOR = 0.05
 HEAD_BRANDS = {"Kwikset": 0, "Schlage": 1, "American": 2}  # head.py CLASSES; every other brand is 3
 BRAND = {f["id"]: f["brand"] for f in D.CATALOG}
+RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1}  # every other type 2
+
+# One cutter leaves the whole edge: its flat (times the catalog's), the slope of its sides (times the
+# catalog's) and the blur of the photo are fitted per code, at a cost away from the usual.
+FLATS = np.array([0.6, 0.9, 1.2, 1.5, 1.9])
+SIDES = np.array([0.74, 0.8, 0.87, 0.94, 1.0, 1.08])
+BLURS = (0.0, 0.018, 0.035)
+PROFILE_COST = (np.log(FLATS / 1.1) ** 2)[:, None, None] + 12 * (np.log(SIDES / 0.97) ** 2)[None, :, None] + np.array([0.0, 0.1, 0.3])[None, None]
 
 
-def with_head(results, head):
-    """Results re-ranked with the probabilities of the key's head (head.py CLASSES order)."""
-    if head is None:
-        return results
-    lp = np.log(np.clip(head, HEAD_FLOOR, 1))
-    for r in results:
-        add = WEIGHTS[-1] * float(lp[HEAD_BRANDS.get(BRAND[r["family"]], 3)] - lp.max())
-        r["util"] += add
-        r["lse"] += add
-        if r["alt_util"] is not None:
-            r["alt_util"] += add
-    return sorted(results, key=lambda r: -r["util"])
+def soft(v, width):
+    """Penalty that levels off: a reading that is far out is wrong, however far."""
+    return np.log1p((v / width) ** 2)
 
 
-def _measure(f, h, xtip, p):
+def _kernel(sigma):
+    r = int(4 * sigma + 0.5)
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    return k / k.sum()
+
+
+def _smooth(E, kernel):
+    r = len(kernel) // 2
+    P = np.concatenate([np.repeat(E[..., :1], r, -1), E, np.repeat(E[..., -1:], r, -1)], -1)
+    return sum(w * P[..., j:j + E.shape[-1]] for j, w in enumerate(kernel))
+
+
+KERNELS = [None] + [_kernel(b * D.PX) for b in BLURS[1:]]
+
+
+def _measure(f, view, p):
     """Cut heights and everything else that depends only on the alignment p = (sx, dx, k)."""
     sx, dx, k = p
-    XS = D.XS
-    st = np.asarray(D._station_true(f, sx, dx, k, xtip))
+    XS, h = D.XS, view.h
+    st = np.asarray(D._station_true(f, sx, dx, k, view.xtip))
     xm = XS - D._origin(f, dx)
     den = sx - k * xm
     xt = np.where(den > 0.1, xm / np.maximum(den, 0.1), np.nan)
@@ -58,13 +85,28 @@ def _measure(f, h, xtip, p):
         q = (np.abs(xt - s) < max(f.flat / 2, 0.03)) & ok
         if q.sum() > 1:
             m[j] = np.median(act[q])
-    xs = np.asarray(D._station_x(f, sx, dx, k, xtip))
+    xs = np.asarray(D._station_x(f, sx, dx, k, view.xtip))
     w = (XS > 0.03) & (XS < D._hi(f, xs, sx)) & ok
-    d = np.maximum(np.abs(xt[None, w] - st[:, None]) - f.flat / 2, 0) * f.slope
-    return m, act[w], d
+    return m, act[w], xt[w], st
 
 
-def candidates(f, seen, measure):
+def _profile(f, r, st, act, xt):
+    """Misfit of the traced edge against the best edge one cutter can leave at these depths. Squared, so that one
+    clear mismatch counts for more than a little everywhere."""
+    w = (xt > st[0] - 0.3) & (xt < st[-1] + 0.12)
+    if w.sum() <= 40:
+        return 10.0
+    a, dist = act[w], np.abs(xt[None, w] - st[:, None])
+    V = np.maximum(dist[None] - f.flat * FLATS[:, None, None] / 2, 0)[:, None] * f.slope * SIDES[None, :, None, None]
+    E = np.minimum((r[None, :, None] + V).min(2), 1.0)
+    E = np.stack([E if k is None else _smooth(E, k) for k in KERNELS], 2)
+    q = np.matmul(E, a) / (E * E).sum(-1)
+    R = a - q[..., None] * E
+    S = np.minimum(R * R, 0.0025).sum(-1) / (2 * 0.012 ** 2 * 8) + PROFILE_COST
+    return min(float(S.min()) / 6, 20.0)
+
+
+def candidates(f, seen, heights):
     """{code: (alignment, search error or None)}: what the search saw, whole-key shifts of its best,
     single-cut changes, and codes read off the cut heights over a range of scales and slopes."""
     lo, hi, st = int(f.codes[0]), int(f.codes[-1]), int(f.codes[1] - f.codes[0])
@@ -87,7 +129,7 @@ def candidates(f, seen, measure):
                 add(c[:i] + (c[i] + s,) + c[i + 1:], p)
     x = np.linspace(-1, 1, f.pins)
     for p in list(dict.fromkeys(v[2] for v in seen[:8]))[:4]:
-        m = measure(p)[0]
+        m = heights(p)
         if not np.isfinite(m).all():
             continue
         for q in SCALES:
@@ -96,55 +138,154 @@ def candidates(f, seen, measure):
     return out
 
 
-def features(f, h, H0, xtip, seen, a_center):
-    """Codes, their alignments and their features (all but the last three of FEATURES)."""
+RULERS = ("height", "ruler")
+
+
+def terms(raw, centres):
+    """FEATURES of the measurements `raw`: the six misfits, then what each ruler says (depth steps, nan where it says
+    nothing), of which `centres` are taken off."""
+    d = raw[:, 6:] - centres
+    out = np.isnan(d)
+    return np.c_[raw[:, :6], np.where(out, 0.0, soft(np.where(out, 0.0, d), 0.4)), out[:, 0]]
+
+
+def measurements(f, view, seen):
+    """Codes, their alignments and their measurements (see terms) in one view of the edge, and what computes the profile's
+    misfit of each, which takes longest. codes() fills that in, and the ruler's reading."""
     memo = {}
 
     def measure(p):
         if p not in memo:
-            memo[p] = _measure(f, h, xtip, p)
+            memo[p] = _measure(f, view, p)
         return memo[p]
 
     miss = seen[min(len(seen), SEEN) - 1][0]
     index = {int(c): i for i, c in enumerate(f.codes)}
-    codes, where, rows = [], [], []
-    for c, (p, e) in candidates(f, seen, measure).items():
+    codes, where, rows, misfit = [], [], [], []
+    for c, (p, e) in candidates(f, seen, lambda p: measure(p)[0]).items():
         sx, dx, k = p
-        m, act, d = measure(p)
+        m, act, xt, st = measure(p)
         g = np.isfinite(m)
         if g.sum() < f.pins - 1:
             continue
         r = f.roots[[index[v] for v in c]].astype(float)
-        edge = np.minimum((r[:, None] + d).min(0) * np.median(m[g] / r[g]), 1.0)
-        fit = np.mean(np.minimum(np.abs(act - edge), 0.08))
+        # The uncut blade behind the shoulder: where even the first cut's side has run out.
+        side = (r[:, None] + np.maximum(np.abs(xt[None] - st[:, None]) - f.flat / 2, 0) * f.slope).min(0)
+        free = (side > 1.03) & (xt < st[0]) & (xt > 0.05)
+        top = np.median(act[free]) if free.sum() >= 5 else np.nan
         x = (np.arange(f.pins) / (f.pins - 1) * 2 - 1)[g]
-        m, r = m[g], r[g]
-        u = np.median(m * H0 / (sx * a_center) - r) / f.increment
-        w = np.median(m - r) / f.increment
-        # Residuals after one scale (depth steps): slope along the blade, slope with depth, the rest.
-        res = (m * (r @ r) / (m @ r) - r) / f.increment
-        A = np.stack([x, (r - r.mean()) / f.increment / 3], 1)
-        s = np.linalg.solve(A.T @ A + 0.3 * np.eye(2), A.T @ res)
-        rest = np.sqrt(np.mean((res - A @ s) ** 2))
-        off = 0.0 if f.stop == "tip" else dx - D._xsh
+        m, r_ = m[g], r[g]
+        height = np.median(m / top - r_) / f.increment if np.isfinite(top) else np.nan
+        # Residuals after one scale (depth steps): a slope along the blade, a slope with depth, the rest.
+        res = (m * np.dot(r_, r_) / np.dot(m, r_) - r_) / f.increment
+        A = np.stack([x, (r_ - r_.mean()) / f.increment / 3], 1)
+        s = np.linalg.solve(np.dot(A.T, A) + 0.3 * np.eye(2), np.dot(A.T, res))
+        rest = np.sqrt(np.mean((res - np.dot(A, s)) ** 2))
+        spread = min(3 * np.sqrt(np.mean(A[:, 1] ** 2)), 2.5)
         codes.append(c)
         where.append(p)
-        rows.append((u, w, u * u / 2, w * w / 2, u * w, (s[0] / 0.15) ** 2 / 5, (s[1] / 0.15) ** 2 / 5, (rest / 0.12) ** 2 / 5,
-                     fit / 0.005, (miss if e is None else e) / 0.005, (off / 0.05) ** 2 / 5, (k / 0.03) ** 2 / 5,
-                     max(np.abs(res).max() - 0.35, 0) * 5))
-    return codes, where, np.clip(np.array(rows, float).reshape(-1, len(FEATURES) - 3), -20, 20)
+        misfit.append((f, r, st, act, xt))
+        rows.append((min((rest / 0.12) ** 2 / 5, 20), min((miss if e is None else e) / 0.005, 20), min((k / 0.03) ** 2 / 5, 20),
+                     0.0, soft((s[1] / 3 - CONTRAST) * spread, 0.09), 0.0, height, np.nan))
+    return codes, where, np.array(rows, float).reshape(-1, 8), misfit
 
 
-UNRANKED = np.array([0, 0, 0, 0, 0, 0.0889, 0.0889, 0.3125, 2.4, 0, 0, 0, 0], float)  # a type without candidates
+SHIFTS = np.arange(-0.12, 0.121, 0.01)  # how far the cuts may sit from where the ruler puts the shoulder
 
 
-def table(f, h, H0, xtip, r, a_center):
-    """(codes, alignments, features) of one key type's result r; one row without candidates."""
-    kind = np.clip((r["score"] - r["err"]) / 0.005, -10, 10)
-    if r.get("seen"):
-        codes, where, F = features(f, h, H0, xtip, r["seen"], a_center)
-        if codes:
-            return codes, where, np.c_[F, np.full(len(F), kind), np.zeros(len(F))]
-    row = UNRANKED.copy()
-    row[9] = min(r["err"] / 0.005, 20)
-    return [tuple(r["codes"])], [None], np.r_[row, kind, 1.0][None]
+def ruler_depths(f, codes, X, Y):
+    """Depth steps by which the edge lies below each code, by the ruler's key coordinates X, Y of the edge, and how much
+    that differs between the cuts; None if the edge does not cover them."""
+    st, w = f.first + np.arange(f.pins) * f.spacing, max(f.flat / 2, 0.03)
+    M = np.full((len(SHIFTS), f.pins), np.nan)
+    for a, d in enumerate(SHIFTS):
+        for b, s in enumerate(st):
+            q = np.abs(X - d - s) < w
+            if q.any():
+                M[a, b] = np.median(Y[q])
+    ok = np.isfinite(M).all(1)
+    if not ok.any():
+        return None
+    M, d = M[ok], SHIFTS[ok]
+    index = {int(c): i for i, c in enumerate(f.codes)}
+    R = f.roots[np.array([[index[int(v)] for v in c] for c in codes])]
+    e = (M[None] - R[:, None]) / f.increment
+    m = np.median(e, 2)
+    spread = np.sqrt(np.mean((e - m[..., None]) ** 2, 2))
+    at = np.arange(len(codes)), (spread + 3 * np.abs(d)[None]).argmin(1)
+    return np.clip(m[at], -6, 6), spread[at]
+
+
+def centres(maker, front, table=None):
+    """What to take off the readings of RULERS for a type's maker (its first two letters) and side of the key."""
+    height, *ruler = (CENTRES if table is None else table).get(maker, (0.0, 0.0, 0.0))
+    return np.array([height, ruler[bool(front)]])
+
+
+def codes(f, views, ruler=None, front=True, every=False):
+    """The candidate codes of one type over all `views` [(view, seen)], best first: a list of dicts with code, score z,
+    view, alignment and measurements. A code comes back once for every view it was seen in; its first entry counts.
+    `ruler`: key coordinates (X, Y) of the traced edge. `front`: the side of the key in the photo. `every`: also the codes
+    that have no chance (fit_rank.py)."""
+    C, P, V, F, misfit = [], [], [], [], []
+    for view, seen in views:
+        D._xsh = view.xsh if view.usual else 0.0
+        c, p, x, m = measurements(f, view, seen)
+        C += c
+        P += p
+        V += [view] * len(c)
+        F.append(x)
+        misfit += m
+    if not C:
+        return []
+    raw = np.concatenate(F)
+    if ruler is not None and f.stop != "tip":
+        d = ruler_depths(f, C, *ruler)
+        if d is not None:
+            raw[:, 7], raw[:, 5] = d[0], soft(d[1], 0.2)
+    z = np.dot(terms(raw, centres(f.id[:2], front)), WEIGHTS)  # without the profile's misfit, which can only lower it
+    best, out = -np.inf, []
+    for i in np.argsort(-z, kind="stable"):
+        if z[i] < best - NEGLIGIBLE and not every:
+            break
+        raw[i, 3] = _profile(*misfit[i])
+        z[i] += WEIGHTS[3] * raw[i, 3]
+        best = max(best, z[i])
+        out.append(i)
+    out.sort(key=lambda i: -z[i])
+    return [dict(code=C[i], z=float(z[i]), view=V[i], at=P[i], raw=raw[i]) for i in out]
+
+
+def maker(f, p):
+    """Log-probability of a type's maker in p (head.py CLASSES order), relative to the likeliest maker's."""
+    if p is None:
+        return 0.0
+    q = np.log(np.clip(p, HEAD_FLOOR, 1))
+    return float(q[HEAD_BRANDS.get(BRAND[f.id], 3)] - q.max())
+
+
+def one_side(f, best):
+    """How deep the last cut is (tenths of a blade height) if the edge does not rise again beyond it, as it does after any
+    real cut: then it is the slope of the tip."""
+    v, (sx, dx, k) = best["view"], best["at"]
+    D._xsh = v.xsh if v.usual else 0.0
+    m = _measure(f, v, best["at"])[0]
+    x = float(np.asarray(D._station_x(f, sx, dx, k, v.xtip))[-1])
+    y = v.h[(D.XS > x + sx * f.flat / 2) & (D.XS < v.xtip - 0.02) & np.isfinite(v.h)]
+    if len(y) < 12 or not np.isfinite(m).all():
+        return 0.0
+    r = f.roots[[int(np.argmin(np.abs(f.codes - c))) for c in best["code"]]]
+    y = _smooth(y, np.ones(5) / 5) * np.dot(m, r) / np.dot(m, m)
+    return 10 * max(0.0, 1.0 - float(r[-1])) * float(np.clip(1 - (y.max() - y[0]) / 0.03, 0, 1))
+
+
+def type_features(f, best, head=None, grooves=None):
+    """TYPE_FEATURES of a type's best code. `head`, `grooves`: probabilities of the maker (head.py CLASSES order)."""
+    v, (sx, dx, _) = best["view"], best["at"]
+    far = off = 0.0
+    if f.stop != "tip":
+        off = (dx - v.xsh) / sx
+        if np.isfinite(v.xtip):
+            far = (v.xtip - dx) / sx - (f.first + (f.pins - 1) * f.spacing + f.tail)
+    return np.array([best["z"], soft(max(far, 0), 0.1), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
+                     0.0 if f.stop == "tip" else one_side(f, best)])

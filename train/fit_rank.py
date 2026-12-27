@@ -1,15 +1,21 @@
-"""Learn rank.py's weights: a conditional logit over every candidate code of every key type.
+"""Learn rank.py's numbers from labelled photos: the rulers' offsets per maker, the weights that choose a code within a
+key type, and those that choose the type.
 
-usage: python fit_rank.py tables OUT.pkl CACHE_DIR... [--given] [--procs N]   candidate features of cached edges
-       python fit_rank.py fit TABLES.pkl... [--test TABLES.pkl...] [--head HEAD.npz...] [--reps N]
+usage: python fit_rank.py tables OUT.pkl CACHE_DIR... [--given] [--procs N]     measurements of cached edges
+       python fit_rank.py fit GIVEN.pkl[+AUTO.pkl] [WEIGHT:MORE.pkl...] [--clean GIVEN.pkl] [--test GIVEN.pkl[+AUTO.pkl]...]
+                      [--reps N]
 
-`tables` decodes the caches of cache_bench.py or pipeline.py with every candidate kept. `fit` reports exact
-accuracy on photos from sources the weights have not seen (ten folds by source, repeated), then the weights
-fitted to everything. Weights of error terms cannot turn positive. A name before a colon scales a set in the
-fit (0.3:keynet.pkl); sets given with --test are only scored.
+`tables` decodes the photos evaluate.py --out kept, with every candidate code, --given only for the true key type.
+A photo is read twice, with its type given and without, because the second look at a badly placed crop depends on the
+reading. `fit` learns codes from the first and types from the second. It reports exact accuracy on photos from sources
+nothing was learned from (eight folds by source, repeated), then the numbers fitted to everything, to be pasted into
+rank.py, decode.py and their mirrors in web/src/lib. Weights of misfits and penalties cannot turn positive. Further sets
+only help to learn codes, scaled by the number before the colon; sets given with --test are only scored. Makers that also
+appear in --clean (KeyNet) get offsets halfway between those photos' and the casual ones' (offsets).
 """
 import argparse
 import glob
+import json
 import pickle
 import re
 import sys
@@ -20,79 +26,166 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 import decode as D  # noqa: E402
 import rank as K  # noqa: E402
+from pipeline import cached, seen_from_front  # noqa: E402
 
-HEADS = {"KW1": 0, "KW10": 0, "KW1P": 0, "SC1": 1, "SC4": 1, "AM": 2, "AM5": 2}  # head.py classes; others 3
-FREE = ("spacing", "height", "spacing*height")  # every other weight is at most 0
+CODE_FREE = [n.startswith("no ") for n in K.FEATURES]  # weights that may take either sign
+TYPE_FREE = [n in ("code", "more cuts") for n in K.TYPE_FEATURES]
+TYPE_ONCE = [n in ("head", "grooves") for n in K.TYPE_FEATURES]  # log-probabilities count at most once
+MIN_PHOTOS = 8  # per maker, for the rulers' offsets
 
 
 def source(name):
     """Photos of one key or from one numbered source share a group."""
     m = re.match(r"([A-Z0-9]+)_(\d+)_([a-z]+)_?(\d*)", name)
     if not m:
-        return name[:3]
+        return re.sub(r"_(obverse|reverse)$", "", name)  # KeyNet: both faces of a key
     return m[3] + m[4] if m[3] == "src" else m[1] + m[2] + m[3]
 
 
 def one(a):
     path, given = a
-    D.KEEP_TABLE = True
     z = np.load(path, allow_pickle=True)
-    fam = (str(z["family"]) if "family" in z else "") or "SC1"
-    off = float(z["far_offset"]) if "far_offset" in z else np.nan
-    R = D.decode(z["top"].astype(float), z["bot"].astype(float), fixed=fam if given else None,
-                 px_per_bh=float(z["px_per_bh"]) or 50.0, far_offset=off if np.isfinite(off) else None)
-    truth = (fam, tuple(int(v) for v in z["truth"]))
-    label, rows = [], []
-    for r in R:
-        codes, F = r["table"]
-        label += [(r["family"], tuple(int(v) for v in c)) for c in codes]
-        rows.append(F.astype(np.float32))
-    top = min(R, key=lambda r: r["score"]) if R else None
-    return dict(name=Path(path).stem, family=fam, set=Path(path).parent.name, ok=bool(top) and (top["family"], tuple(top["codes"])) == truth,
-                y=[i for i, v in enumerate(label) if v == truth], X=np.concatenate(rows) if rows else np.zeros((0, len(K.FEATURES) - 1)),
-                fam=[v[0] for v in label], codes=[v[1] for v in label])
+    family = (str(z["family"]) if "family" in z else "") or "SC1"
+    R = D.decode(**cached(z), fixed=family if given else None, table=True)
+    types = {r["family"]: r["table"] for r in R}
+    if family not in types and not given:  # not on the shortlist: still needed to learn codes from
+        types.update({r["family"]: (*r["table"], "unlisted") for r in D.decode(**cached(z), fixed=family, table=True)})
+    return dict(name=Path(path).stem, family=family, truth=tuple(int(v) for v in z["truth"]), types=types, front=seen_from_front(z["M"]))
 
 
-def fit(T, l2=0.3):
+def offsets(T, clean=()):
+    """rank.CENTRES of the photos T. Casual photos read Schlage keys 0.2 to 0.4 steps shallow, KeyNet's, taken flat and
+    from afar, not at all: a maker with `clean` photos gets the mean of both, so that neither kind sits at the edge."""
+    M, C = medians(T), medians(clean)
+    return {m: tuple((a + b) / 2 for a, b in zip(v, C[m])) if m in C else v for m, v in M.items()}
+
+
+def medians(T):
+    """By maker, the median reading of every ruler at the true code (the alignment is chosen by shape alone), for the ruler
+    network by side, pulled towards both sides' where one side has few photos."""
+    found = {}
+    for t in T:
+        codes, raw = t["types"].get(t["family"], ([], None))[:2]
+        i = [i for i, c in enumerate(codes) if c == t["truth"]]
+        if i:
+            r = raw[min(i, key=lambda i: raw[i, 3] + 3 * raw[i, 0] + 0.3 * raw[i, 1])]
+            found.setdefault(t["family"][:2], []).append((t["front"], *r[6:]))
+    out = {}
+    for maker, rows in found.items():
+        front, height, ruler = np.array(rows, float).T
+        if len(rows) < MIN_PHOTOS:
+            continue
+        both, sides = np.median(ruler[np.isfinite(ruler)]) if np.isfinite(ruler).any() else 0.0, []
+        for side in (0, 1):
+            r = ruler[(front == side) & np.isfinite(ruler)]
+            sides.append(both + (np.median(r) - both) * len(r) / (len(r) + 3) if len(r) >= 6 else both)
+        height = height[np.isfinite(height)]
+        out[maker] = tuple(float(v) for v in (np.median(height) if len(height) >= MIN_PHOTOS else 0.0, *sides))
+    return {maker: v for maker, v in out.items() if any(v)}
+
+
+def maximise(P, start, bounds, l2):
+    """Conditional logit: P holds (features, index of the true row, weight)."""
     from scipy.optimize import minimize
-    T = [t for t in T if t["y"]]
-    n = len(K.FEATURES)
 
     def f(b):
-        L, g = l2 * b @ b, 2 * l2 * b
-        for t in T:
-            z = t["Z"] @ b
+        L, g = l2 * np.dot(b, b), 2 * l2 * b
+        for Z, y, w in P:
+            z = np.dot(Z, b)
             p = np.exp(z - z.max())
-            q = p[t["y"]]
-            L -= t["w"] * np.log(q.sum() / p.sum())
-            g = g + t["w"] * (p @ t["Z"] / p.sum() - q @ t["Z"][t["y"]] / q.sum())
+            p /= p.sum()
+            L -= w * np.log(p[y])
+            g = g + w * (np.dot(p, Z) - Z[y])
         return L, g
-    # The head's log-probability counts at most once.
-    bounds = [(0, 1) if k == "head" else (None, None) if k in FREE else (None, 0) for k in K.FEATURES]
-    return minimize(f, np.zeros(n), jac=True, method="L-BFGS-B", bounds=bounds).x
+    return minimize(f, start, jac=True, method="L-BFGS-B", bounds=bounds).x
 
 
-def right(T, b):
-    return np.array([len(t["Z"]) > 0 and int((t["Z"] @ b).argmax()) in t["y"] for t in T])
+def once(codes, z):
+    """Rows of the distinct codes, each where it scores best, best first."""
+    out, had = [], set()
+    for i in np.argsort(-z, kind="stable"):
+        if codes[i] not in had:
+            had.add(codes[i])
+            out.append(i)
+    return out
 
 
-def top_p(t, b):
-    """Probability of the best code, as decode.probability gives it."""
-    if not len(t["Z"]):
-        return 0.0
-    z = t["Z"] @ b
-    return float(1 / np.exp(z - z.max()).sum())
+def fit_codes(T, centres, l2=0.3, rounds=4):
+    P = []
+    for t in T:
+        codes, raw = t["types"].get(t["family"], ([], None))[:2]
+        if t["w"] > 0 and t["truth"] in codes:
+            P.append((K.terms(raw, centres(t["family"], t["front"])), codes, t["truth"], t["w"]))
+    b = -np.ones(len(K.FEATURES))
+    for _ in range(rounds):
+        Q = []
+        for Z, codes, y, w in P:
+            i = once(codes, np.dot(Z, b))
+            Q.append((Z[i], [codes[j] for j in i].index(y), w))
+        b = maximise(Q, b, [(None, None) if free else (None, 0) for free in CODE_FREE], l2)
+    return b
 
 
-def tiers(p, ok, high=0.8, low=0.2):
-    """Thresholds so that readings above the first are exact at least `high` of the time, below the second at most `low`."""
+def read(t, b, centres, given=False):
+    """[(type, code, its share among the type's codes, type features)] of a photo's shortlist, or of its true type."""
+    out = []
+    for fam, (codes, raw, extra, *unlisted) in t["types"].items():
+        if (given and fam != t["family"]) or (unlisted and not given):
+            continue
+        z = np.dot(K.terms(raw, centres(fam, t["front"])), b)
+        i = once(codes, z)
+        p = np.exp(z[i] - z[i[0]])
+        x = extra[i[0]].copy()
+        x[0] = z[i[0]]
+        out.append((fam, codes[i[0]], float(1 / p.sum()), x))
+    return out
+
+
+def fit_types(T, b, centres, l2=0.5):
+    """T: (photo read without its type, weight)"""
+    P = []
+    for t, w in T:
+        r = read(t, b, centres)
+        y = [i for i, v in enumerate(r) if v[0] == t["family"]]
+        if y:
+            P.append((np.array([v[3] for v in r]), y[0], w))
+    return maximise(P, np.zeros(len(K.TYPE_FEATURES)), [(0, 1) if one_ else (None, None) if free else (None, 0) for one_, free in zip(TYPE_ONCE, TYPE_FREE)], l2)
+
+
+def score(t, b, bt, centres):
+    """(exact with the type given, exact without, type right, probability of the first reading: given, without)"""
+    g = read(t, b, centres, given=True)
+    r = read(t["auto"], b, centres)
+    ok = bool(g) and g[0][1] == t["truth"]
+    if not r:
+        return ok, False, False, g[0][2] if g else 0.0, 0.0
+    u = np.array([np.dot(v[3], bt) for v in r])
+    i = int(u.argmax())
+    a = t["auto"]
+    return ok, (r[i][0], r[i][1]) == (a["family"], a["truth"]), r[i][0] == a["family"], g[0][2] if g else 0.0, float(r[i][2] / np.exp(u - u[i]).sum())
+
+
+def learn(T, more, clean=()):
+    """Offsets, code weights and type weights from the labelled photos T; `more` only helps with the codes, `clean` with
+    the offsets."""
+    M = offsets([t for t in T if t["w"] == 1], clean)
+
+    def centres(fam, front):
+        return K.centres(fam[:2], front, M)
+    b = fit_codes(T + more, centres)
+    return M, centres, b, fit_types([(t["auto"], t["w"]) for t in T], b, centres)
+
+
+def tiers(p, ok, high=0.85, low=0.4, n=40):
+    """Thresholds on the probability: below the first, fewer than `high` of the next n readings are exact for the first
+    time, below the second at most `low`."""
     o = np.argsort(-p)
-    q, c = p[o], np.cumsum(ok[o])
-    n = np.arange(1, len(q) + 1)
-    hi = max((i for i in range(9, len(q)) if c[i] / n[i] >= high), default=0)
-    lo = min((i for i in range(hi, len(q) - 9) if (c[-1] - c[i]) / (len(q) - n[i]) <= low), default=len(q) - 1)
+    q, c = p[o], ok[o]
     for a in range(0, len(q), 20):
-        print(f"   photos {a + 1}-{min(a + 20, len(q))}: probability {q[a]:.2f} to {q[min(a + 19, len(q) - 1)]:.2f}, exact {ok[o][a:a + 20].mean():.0%}")
+        print(f"   photos {a + 1}-{min(a + 20, len(q))}: probability {q[a]:.2f} to {q[min(a + 19, len(q) - 1)]:.2f}, exact {c[a:a + 20].mean():.0%}")
+    share = np.convolve(c, np.ones(n) / n, "valid")  # exact among readings i to i + n - 1
+    hi = min((i for i in range(n, len(share)) if share[i] < high), default=len(q) - 1)
+    lo = min((i for i in range(hi, len(share)) if share[i] <= low), default=len(q) - 1)
     return float(q[hi]), float(q[lo])
 
 
@@ -103,60 +196,61 @@ def main():
     ap.add_argument("--given", action="store_true")
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--test", nargs="*", default=[])
-    ap.add_argument("--head", nargs="*", default=[])
-    ap.add_argument("--reps", type=int, default=5)
-    ap.add_argument("--out")
+    ap.add_argument("--clean", default="", help="tables of photos taken flat and from afar (KeyNet)")
+    ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--uncertain", default="", help="JSON list of photos whose labels are guesses: they count for half")
     a = ap.parse_args()
     if a.mode == "tables":
         from multiprocessing import Pool
         files = [(f, a.given) for d in a.paths[1:] for f in sorted(glob.glob(f"{d}/*.npz"))]
         with Pool(a.procs) as p:
-            R = p.map(one, files, chunksize=2)
+            R = p.map(one, files, chunksize=1)
         pickle.dump(R, open(a.paths[0], "wb"))
-        print(f"{a.paths[0]}: {len(R)} photos, lowest fit error exact {sum(r['ok'] for r in R)}, true code a candidate {sum(bool(r['y']) for r in R)}")
+        n = sum(t["truth"] in t["types"].get(t["family"], ([],))[0] for t in R)
+        print(f"{a.paths[0]}: {len(R)} photos, true type listed {sum(len(t['types'].get(t['family'], '1234')) == 3 for t in R)}, true code a candidate {n}")
         return
-    heads = {}
-    for h in a.head:
-        z = np.load(h)
-        heads.update({str(n): np.log(np.clip(p, K.HEAD_FLOOR, 1)) for n, p in zip(z["n"], z["P"])})
+
+    doubt = set(json.loads(Path(a.uncertain).read_text())) if a.uncertain else set()
 
     def load(spec):
         w, path = spec.split(":", 1) if re.match(r"[\d.]+:", spec) else ("1", spec)
-        T = pickle.load(open(path, "rb"))
+        T, *auto = (pickle.load(open(p, "rb")) for p in path.split("+"))
+        by = {t["name"]: t for t in (auto[0] if auto else T)}
         for t in T:
-            q = heads.get(t["name"])
-            t["Z"] = np.c_[t["X"], np.zeros(len(t["X"])) if q is None else q[[HEADS.get(f, 3) for f in t["fam"]]] - q.max()].astype(float)
-            t["w"], t["g"] = float(w), path + source(t["name"])
+            t["w"], t["g"], t["auto"] = float(w) * (0.5 if t["name"] in doubt else 1.0), path + source(t["name"]), by[t["name"]]
         return T
-    train = [load(p) for p in a.paths]
-    everything = [t for T in train for t in T]
-    groups = sorted({t["g"] for t in everything})
-    hit, prob = np.zeros(len(everything)), np.zeros(len(everything))
+    first, rest = load(a.paths[0]), [t for p in a.paths[1:] for t in load(p)]
+    clean = load(a.clean) if a.clean else []
+    groups = sorted({t["g"] for t in first})
+    S = np.zeros((len(first), 5))
     for s in range(a.reps):
-        fold = {g: i % 10 for i, g in enumerate(np.random.default_rng(s).permutation(groups))}
-        for i in range(10):
-            te = [j for j, t in enumerate(everything) if fold[t["g"]] == i]
-            b = fit([t for t in everything if fold[t["g"]] != i])
-            hit[te] += right([everything[j] for j in te], b)
-            prob[te] += [top_p(everything[j], b) for j in te]
-    hit /= a.reps
-    prob /= a.reps
-    k = 0
-    for p, T in zip(a.paths, train):
-        h, q, ok = hit[k:k + len(T)], prob[k:k + len(T)], np.array([t["ok"] for t in T])
-        if k == 0:  # confidence tiers on the first set (real photos)
-            hi, lo = tiers(q, h)
-            print(f"CONF_HIGH = {hi:.3f}, CONF_MEDIUM = {lo:.3f}: exact " + ", ".join(
-                f"{n} {h[m].mean():.0%} of {m.sum()}" for n, m in (("high", q >= hi), ("medium", (q < hi) & (q >= lo)), ("low", q < lo))))
-        k += len(T)
-        print(f"{p}: {len(T)} photos, lowest fit error {ok.sum()}, ranked (unseen sources) {h.sum():.1f} (+{h[~ok].sum():.1f} -{(1 - h[ok]).sum():.1f})")
-    b = fit(everything)
+        fold = {g: i % 8 for i, g in enumerate(np.random.default_rng(s).permutation(groups))}
+        for i in range(8):
+            train = [t for t in first if fold[t["g"]] != i]
+            _, centres, b, bt = learn(train, rest, clean)
+            for j, t in enumerate(first):
+                if fold[t["g"]] == i:
+                    S[j] += np.array(score(t, b, bt, centres), float) / a.reps
+    sure = np.array([t["w"] == 1 for t in first])
+    for name, k in [("photos", sure | True)] + ([("with certain labels", sure)] if doubt else []):
+        print(f"{k.sum()} {name}, from unseen sources: exact with the type given {S[k, 0].sum():.1f} ({S[k, 0].mean():.1%}), "
+              f"without {S[k, 1].sum():.1f} ({S[k, 1].mean():.1%}), type right {S[k, 2].mean():.1%}")
+    fam = np.array([t["family"][:2] for t in first])
+    print("   " + ", ".join(f"{m} {S[fam == m, 0].sum():.0f} and {S[fam == m, 1].sum():.0f} of {(fam == m).sum()}" for m in sorted(set(fam), key=lambda m: -(fam == m).sum())))
+    print("confidence, both ways of reading together:")
+    hi, lo = tiers(np.r_[S[:, 3], S[:, 4]], np.r_[S[:, 0], S[:, 1]])
+    M, centres, b, bt = learn(first, rest, clean)
     for p in a.test:
         T = load(p)
-        print(f"{p}: {len(T)} photos, not used in the fit: lowest fit error {sum(t['ok'] for t in T)}, ranked {right(T, b).sum()}")
+        R = np.array([score(t, b, bt, centres) for t in T], float)
+        print(f"{p}: {len(T)} photos, not used in the fit: with the type given {R[:, 0].sum():.0f}, without {R[:, 1].sum():.0f}, type right {R[:, 2].sum():.0f}")
+        for n, q in (("given", (R[:, 3], R[:, 0])), ("automatic", (R[:, 4], R[:, 1]))):
+            print(f"   {n}: high {np.sum(q[1][q[0] >= hi]):.0f}/{np.sum(q[0] >= hi)}, medium {np.sum(q[1][(q[0] < hi) & (q[0] >= lo)]):.0f}/{np.sum((q[0] < hi) & (q[0] >= lo))}, "
+                  f"low {np.sum(q[1][q[0] < lo]):.0f}/{np.sum(q[0] < lo)}")
+    print(f"CONF_HIGH = {hi:.2f}\nCONF_MEDIUM = {lo:.2f}")
+    print("CENTRES = {" + ", ".join(f'"{k}": ({", ".join(f"{x:.2f}" for x in v)})' for k, v in M.items()) + "}")
     print("WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in b) + "])")
-    if a.out:
-        np.save(a.out, b)
+    print("TYPE_WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in bt) + "])")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,15 @@
 # Results
 
-Raw per-type reports from `train/family_report.py` for the shipped models (locator v8, reader s5, head v1, release v1.6.0) and decoder. Columns: `n`, automatic exact (key type and every cut), its one-sided 95% lower bound, `phys` (automatic answer cuts the same physical key, even if the type name differs), exact with the key type given, its lower bound, per-cut accuracy with the type given, and where automatic type errors went. `docs/TRAINING.md` explains how each set was made.
+Per-type reports for the shipped models (locator v8, reader s6, ruler v1, head v1, release v1.7.0) and decoder, from `train/evaluate.py`. Columns: photos, sources (a video, post or listing; both faces of a KeyNet key), exact automatically (key type and every cut), exact with the key type given, and key type right automatically. The last lines give 95% intervals, which resample whole sources, and how often each confidence tier was right. `docs/TRAINING.md` explains how each set was made.
 
-| File | Set | Automatic / type given |
-|---|---|---|
-| `l8s5h1_keynet.txt` | KeyNet, 368 photos of real Schlage SC1 keys | 99.7% / 99.7% |
-| `l8s5h1_big_clear_s100.txt` | held-out clear renders, 16 types | 98.3% / 99.4% |
-| `l8s5h1_big_hand_s100.txt` | held-out handheld renders, 16 types | 97.4% / 98.8% |
-| `l8s5h1_big_tilt.txt` | held-out tilted renders, 16 types | 87.1% / 92.8% |
-| `l8s5h1_devwild.txt` | 400 held-out renders with real-photo conditions, all types | 87.0% / 93.8% |
-| `l8s5h1_devam300.txt` | 200 American Lock renders | 98.5% / 99.0% |
+| File | Set | Automatic / type given | v1.6.0 |
+|---|---|---|---|
+| `v1.7.0_online.txt` | 119 photos found online and kept out of development, read in the app | 70.6% / 73.1% | 43.7% / 52.9% (`v1.7.0_online_v1.6.0.txt`) |
+| `v1.7.0_keynet.txt` | KeyNet, 368 photos of real Schlage SC1 keys | 99.7% / 99.7% | 99.7% / 99.7% |
+| `v1.7.0_true_blanks.txt` | 298 renders of keys with true blanks and their makers' heads, 17 types, never trained on | 73.2% / 89.9% | 65.8% / 74.2% |
+| `v1.7.0_clear.txt` | 260 older clear renders, 13 types | 71.2% / 97.3% | 98.3% / 99.4% (16 types) |
+| `v1.7.0_american.txt` | 200 older American Lock renders | 82.0% / 92.0% | 98.5% / 99.0% |
 
-The 16 types leave out the `AM` and `KW10` rows of the three held-out sets, because those renders were drawn with blanks that no longer match the catalog. The `AM` blade was too low. The `KW10` blade was 1.14 in long: real Kwikset blades are longer, 1.08 in for the 5-pin KW1 (median of 34 photos) and 1.19 and 1.24 in for the two KW10 keys measured, against 1.227 in the catalog. The short `KW10` renders are often read as KW1 (20%, 25% and 26% automatic); on renders with the right length the two catalog lengths score the same.
+The two older sets are read worse than by v1.6.0. Their keys are plates with heads and grooves that real keys do not have, and v1.7.0 uses both: it tells types apart by them and measures a key's size by where its grooves lie. Real keys and the renders with true blanks are what it is made for. The handheld, tilted and hard sets of earlier releases are of the same kind and are no longer reported.
 
-The renders give keys random heads, whatever their type, so the head recogniser cannot help on them and slightly lowers the automatic column for Kwikset and Schlage types.
+Kwikset keys from before 1992 (`KW1P`) differ from `KW1` only in their depths and are far rarer, so they are nearly always taken for `KW1` unless the type is picked. The clear set leaves out types whose dimensions were corrected in the catalog after the renders were made: American Lock, Lockwood, BEST and the 6-pin Kwikset, whose blades were drawn too short.

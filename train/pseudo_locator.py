@@ -14,7 +14,6 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-import decode as D  # noqa: E402
 from common import LANDMARKS  # noqa: E402
 from pipeline import Pipeline  # noqa: E402
 
@@ -34,11 +33,8 @@ def main():
     for m in meta:
         for s, side in enumerate(("obverse", "reverse")):
             img = cv2.imread(str(ROOT / f"data/keynet/png/{m['id']:03d}_{side}.png"))
-            o = P.run(img)
-            if not o["results"]:
-                continue
-            given = D.decode(o["top"], o["bot"], fixed="SC1", px_per_bh=o.get("px_per_bh"), far_offset=o.get("far_offset"))
-            if not given or given[0]["codes"] != m["bitting"]:
+            o = P.run(img, family="SC1")
+            if not o["results"] or list(o["results"][0]["codes"]) != m["bitting"]:
                 continue
             idx = FIRST_ID + 2 * m["id"] + s
             cv2.imwrite(str(a.out / f"{idx}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 97])

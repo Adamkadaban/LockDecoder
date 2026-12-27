@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from common import ReaderDataset, RealPseudoDataset, label_landmarks, list_samples
+from common import ReaderDataset, RealOutlines, label_landmarks, list_samples
 from models import UNet, load_reader
 from keyprofile import edges, root_heights
 
@@ -114,8 +114,8 @@ def main():
     ap.add_argument("--lr", type=float, default=4e-4)
     ap.add_argument("--out", default=str(ROOT / "runs/reader_v1"))
     ap.add_argument("--resume", default="")
-    ap.add_argument("--real", default="", help="pseudo-labelled real crops dir")
     ap.add_argument("--real-frac", type=float, default=0.25)
+    ap.add_argument("--enc-lr", type=float, default=1.0, help="learning rate of the pretrained encoder, relative to --lr")
     ap.add_argument("--warmup", type=int, default=500)
     ap.add_argument("--encoder", default="convnext_tiny.fb_in22k")
     ap.add_argument("--init", default="", help="initialise weights from a checkpoint (fresh optimiser)")
@@ -126,6 +126,11 @@ def main():
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model (and teacher) for training steps")
     ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training crop")
+    ap.add_argument("--wide", type=float, default=0.0, help="probability of common.wide_affine on a training crop")
+    ap.add_argument("--blow", type=float, default=0.0, help="probability of common.overexpose on a training crop")
+    ap.add_argument("--bands", type=float, default=0.0, help="probability of common.edge_bands on a rendered training crop")
+    ap.add_argument("--recut", type=float, default=0.0, help="probability of common.recut on a training crop")
+    ap.add_argument("--outlines", default="", help="folders of common.RealOutlines files: real photos with known outlines")
     ap.add_argument("--edge-w", type=float, default=0.0,
                     help="weight of edge_loss, the near face's top and bottom edge position error in pixels")
     args = ap.parse_args()
@@ -151,7 +156,9 @@ def main():
             elif k.startswith("head.") and own[k].shape[0] == 2 and v.shape[0] == 1:
                 own[k] = torch.cat([v, v])  # both faces start from the near-face head
         model.load_state_dict(own)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.02, fused=True)
+    enc = {id(p) for p in model.enc.parameters()}
+    opt = torch.optim.AdamW([dict(params=[p for p in model.parameters() if id(p) not in enc], lr=args.lr),
+                             dict(params=list(model.enc.parameters()), lr=args.lr * args.enc_lr)], weight_decay=0.02, fused=True)
     # Compiled copies share the parameters; evaluation and checkpoints use the plain modules.
     fwd = torch.compile(model) if args.compile else model
     tfwd = torch.compile(teacher) if (args.compile and teacher is not None) else teacher
@@ -166,13 +173,15 @@ def main():
         train_files = [f for d in dirs for f in list_samples(d, "train")]
         val_files = [f for d in dirs for f in list_samples(d, "val")]
         random.Random(0).shuffle(val_files)  # evaluation draws from every set
-        n_real = int(round(args.bs * args.real_frac)) if args.real else 0
+        n_real = int(round(args.bs * args.real_frac)) if args.outlines else 0
         n_syn = args.bs - n_real
-        dl = DataLoader(ReaderDataset(train_files, length=2000 * n_syn, two_face=args.two_face, ortho=args.ortho, degrade=args.degrade), batch_size=n_syn,
+        dl = DataLoader(ReaderDataset(train_files, length=2000 * n_syn, two_face=args.two_face, ortho=args.ortho, degrade=args.degrade, wide=args.wide,
+                                      blow=args.blow, bands=args.bands, recut=args.recut), batch_size=n_syn,
                         num_workers=10, persistent_workers=False, drop_last=True, prefetch_factor=4, pin_memory=True)
         real_it = None
         if n_real:
-            real_it = iter(DataLoader(RealPseudoDataset(args.real, length=2000 * n_real, two_face=args.two_face, degrade=args.degrade), batch_size=n_real,
+            real = RealOutlines(args.outlines.split(","), 2000 * n_real, args.two_face, args.degrade, args.wide, args.blow, args.recut)
+            real_it = iter(DataLoader(real, batch_size=n_real,
                                       num_workers=3, drop_last=True))
         for x, m in dl:
             v = torch.ones_like(m)

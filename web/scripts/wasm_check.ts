@@ -2,21 +2,17 @@
 // result is identical (codes, scores to the last bit, tiers). Run by scripts/wasm_check.mjs.
 import { readFileSync } from 'node:fs';
 import { confidence, decode } from '../src/lib/decode';
+import { edgesOf } from './cases';
 import { setWasm, wasmActive } from '../src/lib/dp';
 
 const cases = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 let bad = 0, tJs = 0, tWasm = 0;
 const run = (c: any, wasm: boolean) => {
   setWasm(wasm);
-  const top = Float64Array.from(c.top.map((v: number | null) => (v === null ? NaN : v)));
-  const bot = Float64Array.from(c.bot.map((v: number | null) => (v === null ? NaN : v)));
-  const opts = { farOffset: c.far_offset ?? null };
-  const t0 = performance.now();
-  const auto = decode(top, bot, undefined, true, c.ppb, opts);
-  const given = decode(top, bot, c.family, true, c.ppb, opts);
+  const e = edgesOf(c), t0 = performance.now();
+  const auto = decode(e), given = decode(e, c.family);
   const ms = performance.now() - t0;
-  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.util, d.altCodes ?? null, d.altUtil ?? null]),
-    given.map((d) => [d.codes, d.util]), confidence(auto)]);
+  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.util, d.share, d.altCodes ?? null]), given.map((d) => [d.codes, d.share]), confidence(auto)]);
   return { key, ms };
 };
 setWasm(true);

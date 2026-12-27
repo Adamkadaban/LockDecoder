@@ -39,8 +39,9 @@ test('a failed matching worker is not an empty match and a new request can recov
     postMessage({ id, type }) {
       queueMicrotask(() => {
         if (type === 'init') this.onmessage({ data: { type: 'ready', backend: 'test' } });
+        else if (type === 'others') this.onmessage({ data: { type: 'result', id, result: [] } });
         else if (response === 'crash') this.onerror({ message: 'worker stopped' });
-        else this.onmessage({ data: response === 'error' ? { id, error: 'failed to match' } : { id, decodes: [] } });
+        else this.onmessage({ data: response === 'error' ? { id, error: 'failed to match' } : { id, decode: null } });
       });
     }
     terminate() {}
@@ -48,12 +49,63 @@ test('a failed matching worker is not an empty match and a new request can recov
   stubGlobals(t, { Worker: TestWorker, location: new URL('http://localhost/') });
   const client = new Decoder();
   await client.ready;
-  const match = () => client.redecode(new Float64Array(), new Float64Array(), 'fixture');
+  const match = () => client.redecode({ edges: {}, stamp: [] }, 'fixture');
   await assert.rejects(match(), /failed to match/);
   response = 'crash';
   await assert.rejects(match(), /worker stopped/);
   response = 'empty';
-  assert.deepEqual(await match(), []);
+  assert.deepEqual((await match()).decodes, []);
+});
+
+test('a stamp read in part supports the reading; a whole one picks the likeliest type it fits', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const at = { share: 1, shift: 0, scale: 1, dx: 0, sx: 1, line: [0, 0] };
+  const read = { SC4: { codes: [8, 1, 8, 1, 8, 1], util: 3, err: 0.006 }, LW4: { codes: [8, 1, 8, 1, 8], util: -1, err: 0.004 }, LW5: { codes: [8, 1, 8, 1, 8, 1], util: 0, err: 0.004 } };
+  class MatchWorker {
+    postMessage({ id, type, family, rough, stamp }) {
+      queueMicrotask(() => {
+        if (type === 'init') return this.onmessage({ data: { type: 'ready', backend: 'test' } });
+        const r = read[family], stamped = !!stamp?.includes(r.codes.join(''));
+        this.onmessage({ data: rough ? { id, err: r.err } : { id, decode: { ...at, ...r, family, stamped } } });
+      });
+    }
+    terminate() {}
+  }
+  stubGlobals(t, { Worker: MatchWorker, location: new URL('http://localhost/') });
+  const client = new Decoder();
+  await client.ready;
+  const best = async (...digits) => (await client.redecode({ edges: {}, stamp: digits.map((d) => ({ digits: d })) }, Object.keys(read))).decodes[0];
+  assert.equal((await best('81818')).family, 'SC4');
+  const whole = await best('81818', '818181');
+  assert.equal(whole.family, 'SC4');
+  assert.equal(whole.stamped, true);
+});
+
+test('a doubtful reading gives way to a clearly better one elsewhere in the photo', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const at = { share: 1, shift: 0, scale: 1, dx: 0, sx: 1, line: [0, 0], codes: [1, 2, 3, 4, 5] };
+  const util = { hole: { SC1: -14, KW1: -14 }, neck: { SC1: -12, KW1: -12 }, key: { SC1: -3, KW1: -20 } };
+  let searched = 0;
+  class PlaceWorker {
+    postMessage({ id, type, family, rough, edges, pts }) {
+      queueMicrotask(() => {
+        if (type === 'init') this.onmessage({ data: { type: 'ready', backend: 'test' } });
+        else if (type === 'others') { searched++; this.onmessage({ data: { type: 'result', id, result: ['neck', 'key'] } }); }
+        else if (type === 'place') this.onmessage({ data: { type: 'result', id, result: { edges: { place: pts }, stamp: [] } } });
+        else this.onmessage({ data: rough ? { id, err: 0.01 } : { id, decode: { ...at, family, util: util[edges.place][family] } } });
+      });
+    }
+    terminate() {}
+  }
+  stubGlobals(t, { Worker: PlaceWorker, location: new URL('http://localhost/') });
+  const client = new Decoder();
+  await client.ready;
+  const read = (place) => client.redecode({ edges: { place }, stamp: [] }, ['SC1', 'KW1']);
+  assert.equal((await read('hole')).edges.place, 'key');
+  assert.equal((await read('key')).edges.place, 'key');
+  assert.equal(searched, 1);
+  util.key.SC1 = -13;
+  assert.equal((await read('hole')).edges.place, 'hole');
 });
 
 test('a read that crashes on the GPU is read again on the CPU, which later photos use', { timeout: 20_000 }, async (t) => {
@@ -72,7 +124,7 @@ test('a read that crashes on the GPU is read again on the CPU, which later photo
         } else if (cpuFails) {
           this.onmessage({ data: { type: 'error', id: msg.id, message: 'out of memory', backend: 'wasm' } });
         } else {
-          this.onmessage({ data: { type: 'result', id: msg.id, result: { pxPerBh: 0, decodes: [], timings: {}, backend: 'wasm' } } });
+          this.onmessage({ data: { type: 'result', id: msg.id, result: { found: false, decodes: [], timings: {}, backend: 'wasm' } } });
         }
       });
     }

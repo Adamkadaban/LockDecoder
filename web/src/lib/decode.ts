@@ -1,9 +1,8 @@
 // Profile extraction and spec decoding. Mirrors train/keyprofile.py and train/decode.py.
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
-import { type DpResult, type Seen, dpCoarse, dpDecode, setACenter, setNoPlateau } from './dp';
-import { OPTS } from './options';
-import { HEAD_WEIGHT, rankCodes } from './rank';
+import { type DpResult, type Seen, TOPS, TOP_PRIOR, dpCoarse, dpSearch, dpTry, setACenter, setNoPlateau } from './dp';
+import { type Candidate, makerScore, rankCodes, typeScore } from './rank';
 
 export interface Family {
   id: string; name: string; brand: string; pins: number; stop: 'shoulder' | 'tip';
@@ -13,18 +12,39 @@ export interface Family {
   thick: number; // blank thickness / blade height, for the tilt implied by the far-face offset
 }
 
+/** The traced edge under one assumption about where the key sits: heights h above the blade's back over x
+ * from the shoulder. The usual view takes the shoulder step and the uncut blade beside it as traced; views
+ * from the tip lay the type's nominal length back from the tip instead (train/decode.py View). */
+export interface View {
+  h: Float64Array; xtip: number; xsh: number;
+  H0: number; // crop units per unit of h in the usual view, 1 from the tip
+  usual: boolean;
+  shift: number; scale: number; // crop x of the view's origin, crop units per unit of its x
+}
+
+/** What decoding needs of a read photo. */
+export interface Edges {
+  top: Float64Array; bot: Float64Array; pxPerBh?: number;
+  farOffset?: number | null; // how far the far face shows beside the near one (bh)
+  head?: number[] | null; grooves?: number[] | null; // probabilities of the maker: Kwikset, Schlage, American, other
+  tail?: { top: Float64Array; bot: Float64Array } | null; // a crop further along a blade too long for the first
+  ruler?: { x: Float64Array; y: Float64Array } | null; // key coordinates of the traced edge (ruler.ts)
+  front: boolean; // the key is seen from the front, with the tip to the right when the cuts are up
+}
+
+/** Best reading of one key type. */
 export interface Decode {
   family: string; name: string; brand: string; status: string; codes: number[];
-  err: number; score: number; sx: number; dx: number; k: number; sy: number;
-  stations: number[]; measured: number[]; margins: number[]; xtip: number;
-  line?: [number, number]; H0?: number; xsh?: number;
-  beta: number; gamma: number; penalty: number;
-  util: number; // score of the code (rank.ts); the higher the better, comparable between key types
-  lse: number; // log of the summed exp(score) of every candidate code of this key type
-  altCodes?: number[]; // the runner-up code of this key type
-  altUtil?: number; // and its score
+  share: number; // probability of the code among this type's
+  altCodes?: number[]; altShare: number; // the runner-up
+  util: number; // score of the type against the others
+  sx: number; dx: number; k: number; beta: number; gamma: number; err: number; xtip: number;
+  stations: number[]; measured: number[]; margins: number[];
+  xsh: number; // the shoulder, in the view's x
+  shift: number; scale: number; // the view: crop x = shift + scale * x
+  unit: number; // crop units per blade height
+  line: [number, number]; // the blade's back in the crop, y = a x + b
   stamped?: boolean; // the code stamped on the head was read and agrees with the traced edge
-  neck?: [number, number]; // decoded from the edge re-anchored at a neck step: crop x = x / r + s, y = y / r
 }
 
 // Decoder settings shared with train/decode.py (see comments there).
@@ -34,14 +54,7 @@ const BETA_HIRES = 1.0;
 const GAMMA_PRIOR = 0.1;
 let aniso = ANISO_PRIOR;
 let betaPrior = BETA_PRIOR;
-let xramp = NaN;
-let dipThr = 0.05;
 let aCenter = 1.0; // expected depth/horizontal scale ratio (cos of the measured long-axis tilt)
-
-function setCenter(c: number): void {
-  aCenter = c;
-  setACenter(c);
-}
 
 /** Mirrors decode.plateau_can_vanish. */
 function plateauCanVanish(f: Family): boolean {
@@ -82,6 +95,7 @@ function resFactor(ppb?: number): number {
   return Math.min(16, Math.max(1, (ppb / 45) ** 2));
 }
 
+/** How uncommon a type is, in fit error (decode.py PRIOR), for the shortlist. */
 const PRIOR: Record<string, number> = { KW1: 0, SC1: 0, KW10: 0.001, SC4: 0.001, WR5: 0.012, WR6: 0.012, Y1: 0.003, M1: 0.003 };
 
 const DEFAULT_THICKNESS = 0.080; // in; typical pin-tumbler blank
@@ -95,7 +109,8 @@ export const FAMILIES: Family[] = (catalog as any).families.map((f: any) => {
   const bladeLen = f.blade_len ?? last + 0.17;
   return {
     id: f.id, name: f.name, brand: f.brand, pins: f.pins, stop: f.stop,
-    first: f.first_cut / H, spacing: f.spacing / H, codes,
+    // Tip-stop cuts are placed from the notch below the tip; the outline's own end is the nose beyond it.
+    first: (f.first_cut + (f.nose ?? 0)) / H, spacing: f.spacing / H, codes,
     roots: codes.map((c) => (f.root0 - (c - lo) * f.increment) / H),
     macs: f.macs, slope: 1 / Math.tan(((f.angle / 2) * Math.PI) / 180), flat: f.flat / H,
     status: f.status, increment: f.increment / H,
@@ -175,7 +190,7 @@ export function bladeHeights(top: Float64Array, bot: Float64Array): { h: Float64
   return { h, xsh, line, H0 };
 }
 
-function tipX(h: Float64Array): number {
+export function tipX(h: Float64Array): number {
   for (let u = CW - 1; u >= 0; u--) if (!isNaN(h[u]) && h[u] > 0.15 && XS[u] > 0.5) return XS[u];
   return NaN;
 }
@@ -190,46 +205,14 @@ function measure(h: Float64Array, xs: number[], w: number): number[] {
   });
 }
 
-function rampStart(h: Float64Array, xtip: number, slope = 0.25, skip = 0.2): number {
-  if (isNaN(xtip)) return NaN;
-  let u = -1;
-  for (let i = 0; i < CW; i++) if (!isNaN(h[i]) && XS[i] <= xtip) u = i;
-  if (u < 0) return NaN;
-  const step = 6;
-  const steep = (v: number) => v - step >= 0 && !isNaN(h[v - step]) && (h[v - step] - h[v]) / (XS[v] - XS[v - step]) >= slope;
-  const u0 = u;
-  while (!steep(u) && XS[u0] - XS[u] < skip && u - step >= 0) u -= step;
-  if (!steep(u)) return XS[u0];
-  while (steep(u)) u -= step;
-  return XS[u];
-}
-
-/** Sustained drop below the running peak between x0 and the tip-ramp start: an unexplained cut. */
-function unexplainedDip(h: Float64Array, x0: number, x1: number, minLen = 0.08): boolean {
-  if (isNaN(x1) || x1 <= x0) return false;
-  let peak = -Infinity, start: number | null = null, n = 0;
-  for (let u = 0; u < CW; u++) {
-    if (!(XS[u] > x0 && XS[u] < x1) || isNaN(h[u])) continue;
-    n++;
-    peak = Math.max(peak, h[u]);
-    if (h[u] < peak - dipThr) {
-      if (start === null) start = XS[u];
-      if (XS[u] - start >= minLen) return n >= 4;
-    } else start = null;
-  }
-  return false;
-}
-
-let xshG = 0; // detected shoulder of the profile being decoded (set by decode)
-
-/** Measured-frame origin of the key frame: dx for shoulder-stop keys; the detected shoulder for
+/** Origin of the key frame in the view: dx for shoulder-stop keys; the detected shoulder for
  * tip-stop keys, where dx - shoulder acts as a correction to the tip. */
-function origin(f: Family, dx: number, xsh = xshG): number {
+function origin(f: Family, dx: number, xsh: number): number {
   return f.stop === 'tip' ? xsh : dx;
 }
 
 /** Station positions in the key frame (bh from the shoulder). */
-function stationTrue(f: Family, sx: number, dx: number, k: number, xtip: number, xsh = xshG): number[] {
+function stationTrue(f: Family, sx: number, dx: number, k: number, xtip: number, xsh: number): number[] {
   const out: number[] = [];
   if (f.stop === 'tip') {
     const xmTip = xtip + (dx - xsh) - xsh;
@@ -239,8 +222,8 @@ function stationTrue(f: Family, sx: number, dx: number, k: number, xtip: number,
   return out;
 }
 
-/** Measured-frame stations: x -> origin + sx x / (1 + k x), the inverse of the map in idealProfile. */
-function stationX(f: Family, sx: number, dx: number, k: number, xtip: number, xsh = xshG): number[] {
+/** Stations in the view: x -> origin + sx x / (1 + k x), the inverse of the map in idealProfile. */
+function stationX(f: Family, sx: number, dx: number, k: number, xtip: number, xsh: number): number[] {
   const o = origin(f, dx, xsh);
   return stationTrue(f, sx, dx, k, xtip, xsh).map((x) => o + (sx * x) / (1 + k * x));
 }
@@ -250,270 +233,69 @@ function hiX(f: Family, xs: number[], sx: number): number {
   return Math.max(...xs) + (sx * f.flat) / 2 + HI_PAD;
 }
 
-const GEOM = {
-  stationX, stationTrue, origin: (f: Family, dx: number, xsh: number) => origin(f, dx, xsh),
-  hi: hiX,
-};
+const GEOM = { stationX, stationTrue, origin, hi: hiX };
 
-/** Penalty for a fit whose blade past the last cut does not look like this family's (decode.py _tail_penalty). */
-function tailPenalty(f: Family, h: Float64Array, xs: number[], sx: number, xtip: number): number {
-  if (isNaN(xtip)) return 0;
-  let penalty = 0;
-  const sp = sx * f.spacing;
-  const last = xs[xs.length - 1];
-  if (f.stop === 'shoulder') {
-    const tail = (xtip - last) / sx;
-    if (tail < 0.25 || tail > 0.85) penalty += OPTS.tailPen;
-  }
-  if (OPTS.extraCutCheck && extraCut(h, last + 0.5 * sp, xtip - 0.03)) penalty += OPTS.extraPen;
-  else if (OPTS.dipCheck && f.stop === 'shoulder' && unexplainedDip(h, last + 0.5 * sp, xramp)) penalty += OPTS.dipPen;
-  return penalty;
-}
-
-function extraCut(h: Float64Array, x0: number, x1: number, thr = 0.06): boolean {
-  let peak = -1e9, valley: number | null = null;
-  for (let u = 0; u < CW; u++) {
-    if (!(XS[u] > x0 && XS[u] < x1) || isNaN(h[u])) continue;
-    const v = h[u];
-    if (valley === null) {
-      if (v > peak) peak = v;
-      else if (peak - v > thr) valley = v;
-    } else {
-      valley = Math.min(valley, v);
-      if (v - valley > thr) return true;
+/** The edge of a code at an alignment of a view, for drawing and for its depth datum (decode.py describe). */
+class Fitter {
+  xs: number[]; xsTrue: number[]; cols: number[] = []; xt: number[] = [];
+  constructor(readonly f: Family, readonly v: View, readonly at: [number, number, number]) {
+    const [sx, dx, k] = at, xsh = v.usual ? v.xsh : 0;
+    this.xs = stationX(f, sx, dx, k, v.xtip, xsh);
+    this.xsTrue = stationTrue(f, sx, dx, k, v.xtip, xsh);
+    const hi = hiX(f, this.xs, sx), o = origin(f, dx, xsh);
+    for (let u = 0; u < CW; u++) {
+      const xm = XS[u] - o, den = sx - k * xm;
+      if (XS[u] > 0.03 && XS[u] < hi && !isNaN(v.h[u]) && den > 0.1) { this.cols.push(u); this.xt.push(xm / den); }
     }
   }
-  return false;
-}
 
-function fitFamily(f: Family, h: Float64Array, xtip: number, sxs: number[], dxs: number[], ks: number[], sys: number[], all?: Decode[]): Decode | null {
-  let best: Decode | null = null;
-  for (const k of ks) for (const sx of sxs) for (const dx of dxs) {
-    const xs = stationX(f, sx, dx, k, xtip);
-    const xmin = Math.min(...xs), xmax = Math.max(...xs);
-    if (xmin < 0.02 || (!isNaN(xtip) && xmax > xtip - 0.05)) continue;
-    const xsTrue = stationTrue(f, sx, dx, k, xtip);
-    const r = measure(h, xs, Math.max((sx * f.flat) / 2, 0.025));
-    if (r.some(isNaN)) continue;
-    const penalty = tailPenalty(f, h, xs, sx, xtip);
-    const hi = hiX(f, xs, sx);
-    // Ideal profile in the measured frame (independent of sy).
-    for (const sy of sys) {
-      const target = r.map((v, i) => v * sy * (1 + k * xsTrue[i]));
-      const idx = target.map((t) => {
-        let bi = 0, bd = Infinity;
-        f.roots.forEach((root, j) => { const d = Math.abs(t - root); if (d < bd) { bd = d; bi = j; } });
-        return bi;
-      });
-      const roots = idx.map((j) => f.roots[j]);
-      let sum = 0, n = 0;
-      for (let u = 0; u < CW; u++) {
-        if (!(XS[u] > 0.03 && XS[u] < hi) || isNaN(h[u])) continue;
-        const xm = XS[u] - origin(f, dx);
-        const den = sx - k * xm;
-        if (den <= 0.1) continue;
-        const xt = xm / den;
-        let prof = 1.0;
-        for (let i = 0; i < f.pins; i++) {
-          const d = Math.abs(xt - xsTrue[i]) - f.flat / 2;
-          prof = Math.min(prof, roots[i] + Math.max(d, 0) * f.slope);
-        }
-        sum += Math.abs(h[u] * sy - prof / (1 + k * xt));
-        n++;
-      }
-      let err = sum / Math.max(n, 1) + penalty;
-      const codes = idx.map((j) => f.codes[j]);
-      for (let i = 1; i < codes.length; i++) if (Math.abs(codes[i] - codes[i - 1]) > f.macs) { err += 0.02; break; }
-      if (all || !best || err < best.err) {
-        const cand: Decode = {
-          family: f.id, name: f.name, brand: f.brand, status: f.status, codes, err, score: err,
-          sx, dx, k, sy, stations: xs, measured: target,
-          margins: target.map((t, i) => Math.abs(t - roots[i]) / f.increment), xtip,
-          beta: 0, gamma: 1, penalty, util: 0, lse: 0,
-        };
-        if (!best || err < best.err) best = cand;
-        if (all) all.push(cand);
-      }
-    }
+  /** Whether every cut lies on the measured edge. */
+  get inside(): boolean {
+    return Math.min(...this.xs) >= 0.02 && !(!isNaN(this.v.xtip) && Math.max(...this.xs) > this.v.xtip - 0.05);
   }
-  return best;
-}
 
-/** Ideal bitting edge (bh, uncut = 1) at each column for codes indexed by idx. */
-function idealProfile(f: Family, xsTrue: number[], roots: number[], sx: number, dx: number, k: number,
-  cap = true, persp?: Float64Array, top = 1.0): Float64Array {
-  const out = new Float64Array(CW).fill(NaN);
-  const o = origin(f, dx);
-  for (let u = 0; u < CW; u++) {
-    const xm = XS[u] - o;
-    const den = sx - k * xm;
-    if (den <= 0.1) continue;
-    const xt = xm / den;
-    let prof = cap ? top : Infinity;
-    for (let i = 0; i < f.pins; i++) prof = Math.min(prof, roots[i] + Math.max(Math.abs(xt - xsTrue[i]) - f.flat / 2, 0) * f.slope);
-    out[u] = prof / (1 + k * xt);
-    if (persp) persp[u] = 1 + k * xt;
-  }
-  return out;
-}
-
-/** Coordinate descent over codes using only the cut edge; datum (beta, gamma) solved per candidate. */
-function refineCodes(f: Family, h: Float64Array, best: Decode, xtip: number, passes = 3, withMargins = true): Decode {
-  const { sx, dx, k } = best;
-  const xs = stationX(f, sx, dx, k, xtip);
-  const xsTrue = stationTrue(f, sx, dx, k, xtip);
-  const hiCol = hiX(f, xs, sx);
-  const cols: number[] = [];
-  for (let u = 0; u < CW; u++) if (XS[u] > 0.03 && XS[u] < hiCol && !isNaN(h[u])) cols.push(u);
-  const cache = new Map<string, [number, number, number]>();
-  const solve = (idx: number[]): [number, number, number] => {
-    const key = idx.join(',');
-    const hit = cache.get(key);
-    if (hit) return hit;
-    const mcap = OPTS.mcap > 0;
-    let bestT: [number, number, number] | null = null;
-    for (const top of mcap ? [1.0] : OPTS.tops) {
-      const persp = new Float64Array(CW).fill(1);
-      const ideal = idealProfile(f, xsTrue, idx.map((j) => f.roots[j]), sx, dx, k, !mcap, persp, top);
-      // With a measured top, the datum is fitted on the columns below it (the cut region).
-      let fitCols = mcap ? cols.filter((u) => ideal[u] < 0.995 / persp[u]) : cols;
-      if (fitCols.length < 8) fitCols = cols;
-      let n = 0, sI = 0, sH = 0, sII = 0, sIH = 0;
-      for (const u of fitCols) {
-        const I = ideal[u];
-        if (isNaN(I)) continue;
-        n++; sI += I; sH += h[u]; sII += I * I; sIH += I * h[u];
-      }
-      // h = beta + sx * a * ideal: depth scale tied to the spacing scale, ridge prior on a - 1.
-      const g1 = sx * sI, g2 = sx * sx * sII, gh = sx * sIH;
-      const reg = aniso * n * 0.02;
-      const A00 = n, A01 = g1, A11 = g2 + reg, b0 = sH, b1 = gh + reg * aCenter;
-      const det = A00 * A11 - A01 * A01;
-      let a = det !== 0 ? (A00 * b1 - A01 * b0) / det : aCenter;
-      a = Math.min(aCenter + 0.15, Math.max(aCenter - 0.15, a));
-      const gamma = sx * a;
-      let beta = (sH - gamma * sI) / Math.max(n, 1);
-      beta = Math.min(0.2, Math.max(-0.2, beta));
-      let e = 0, ne = 0;
-      for (const u of cols) {
-        if (isNaN(ideal[u])) continue;
-        let m = beta + gamma * ideal[u];
-        if (mcap) {
-          const top = OPTS.mcap / persp[u];
-          m = Math.min(m, OPTS.mcapMax ? Math.max(top, beta + gamma / persp[u]) : top);
-        }
-        e += Math.abs(h[u] - m);
-        ne++;
-      }
-      e = e / Math.max(ne, 1) + GAMMA_PRIOR * (a - aCenter) ** 2 + betaPrior * beta * beta;
-      for (let i = 1; i < idx.length; i++) if (Math.abs(f.codes[idx[i]] - f.codes[idx[i - 1]]) > f.macs) { e += 0.02; break; }
-      e += OPTS.topPrior * (top - 1) ** 2;
-      if (!bestT || e < bestT[0]) bestT = [e, beta, gamma];
+  /** Fit error of a code, with the blade's datum (offset beta, depth scale gamma) solved on the cut edge alone. */
+  solve(roots: number[]): { e: number; beta: number; gamma: number } {
+    const { f, cols, xt, xsTrue } = this, [sx, , k] = this.at, h = this.v.h, n = cols.length, reg = aniso * n * 0.02;
+    const raw = xt.map((x) => {
+      let p = Infinity;
+      for (let i = 0; i < f.pins; i++) p = Math.min(p, roots[i] + Math.max(Math.abs(x - xsTrue[i]) - f.flat / 2, 0) * f.slope);
+      return p;
+    });
+    let best = { e: Infinity, beta: 0, gamma: 1 };
+    for (const top of TOPS) {
+      const g = raw.map((p, i) => (sx * Math.min(p, top)) / (1 + k * xt[i]));
+      let sg = 0, sh = 0, gg = reg, gh = reg * aCenter;
+      for (let i = 0; i < n; i++) { sg += g[i]; sh += h[cols[i]]; gg += g[i] * g[i]; gh += g[i] * h[cols[i]]; }
+      const a = Math.min(aCenter + 0.15, Math.max(aCenter - 0.15, (n * gh - sg * sh) / (n * gg - sg * sg)));
+      const beta = Math.min(0.2, Math.max(-0.2, (sh - a * sg) / n));
+      let e = 0;
+      for (let i = 0; i < n; i++) e += Math.abs(h[cols[i]] - beta - a * g[i]);
+      e = e / n + GAMMA_PRIOR * (a - aCenter) ** 2 + betaPrior * beta * beta + TOP_PRIOR * (top - 1) ** 2;
+      if (e < best.e) best = { e, beta, gamma: sx * a };
     }
-    const [e, beta, gamma] = bestT!;
-    const r: [number, number, number] = [e, beta, gamma];
-    cache.set(key, r);
-    return r;
-  };
-  let idx = best.codes.map((c) => {
-    let bi = 0;
-    f.codes.forEach((cc, j) => { if (Math.abs(cc - c) < Math.abs(f.codes[bi] - c)) bi = j; });
-    return bi;
-  });
-  let e = solve(idx)[0];
-  for (let p = 0; p < passes; p++) {
-    let changed = false;
-    for (let j = 0; j < f.pins; j++) {
-      for (let c = 0; c < f.codes.length; c++) {
-        if (c === idx[j]) continue;
-        const trial = idx.slice();
-        trial[j] = c;
-        const et = solve(trial)[0];
-        if (et < e - 1e-6) { e = et; idx = trial; changed = true; }
-      }
-    }
-    if (!changed) break;
+    return best;
   }
-  const [err, beta, gamma] = solve(idx);
-  const cutMargins = !withMargins ? best.margins : idx.map((_, j) => {
-    let m = Infinity;
-    for (let c = 0; c < f.codes.length; c++) {
-      if (c === idx[j]) continue;
-      const t = idx.slice();
-      t[j] = c;
-      m = Math.min(m, solve(t)[0] - err);
-    }
-    return m;
-  });
-  const raw = measure(h, xs, Math.max((sx * f.flat) / 2, 0.025));
-  return {
-    ...best, err: err + best.penalty, beta, gamma, codes: idx.map((j) => f.codes[j]),
-    measured: raw.map((v) => (v - beta) / gamma), margins: cutMargins,
-  };
-}
 
-function aligned(f: Family, h: Float64Array, xtip: number, c: Decode, sx: number, dx: number, k: number): Decode | null {
-  const xs = stationX(f, sx, dx, k, xtip);
-  if (Math.min(...xs) < 0.02 || (!isNaN(xtip) && Math.max(...xs) > xtip - 0.05)) return null;
-  const penalty = tailPenalty(f, h, xs, sx, xtip);
-  const r = measure(h, xs, Math.max((sx * f.flat) / 2, 0.025));
-  if (r.some(isNaN)) return null;
-  return { ...c, sx, dx, k, stations: xs, measured: r, penalty, sy: 1.0 };
-}
-
-function range(a: number, b: number, step: number): number[] {
-  const out: number[] = [];
-  for (let x = a; x <= b + 1e-9; x += step) out.push(+x.toFixed(6));
-  return out;
-}
-
-// Family ranking: fit error, a frequency prior (half weight) and, on sharp photos, the geometric
-// plausibility of the fit (local scale mid-blade, shoulder offset, tip distance). See
-// _family_score in train/decode.py.
-const PRIOR_SCALE = 0.5;
-export const FULL_FAMILIES = 6;
-const REST_TOPN = 1;
-const GEO_W = { tail: 0.05, sx: 0.3, dx: 0.1 };
-const GEO_TOL = { tail: 0.15, sx: 0.02, dx: 0.04 };
-const DX_CENTER = -0.02;
-const GEO_XMID = 1.5;
-let geoS = 0;
-
-function familyScore(f: Family, r: Decode, xsh: number): number {
-  let s = r.err + PRIOR_SCALE * ((PRIOR[f.id] ?? 0.004) + (f.status !== 'verified' ? 0.002 : 0));
-  if (geoS > 0) {
-    const sMid = r.sx / (1 + r.k * GEO_XMID) ** 2;
-    let g = GEO_W.sx * Math.max(0, Math.abs(sMid * aCenter - 1) - GEO_TOL.sx);
-    g += GEO_W.dx * Math.max(0, Math.abs(r.dx - xsh - DX_CENTER) - GEO_TOL.dx);
-    if (isFinite(f.tail) && isFinite(r.xtip)) {
-      const tail = (r.xtip - r.stations[r.stations.length - 1]) / r.sx;
-      g += GEO_W.tail * Math.max(0, Math.abs(tail - f.tail) - GEO_TOL.tail);
-    }
-    s += geoS * g;
+  /** Everything the interface shows of a code here. */
+  describe(codes: number[]): Pick<Decode, 'sx' | 'dx' | 'k' | 'beta' | 'gamma' | 'err' | 'xtip' | 'stations' | 'measured' | 'margins' | 'xsh' | 'shift' | 'scale' | 'unit'> {
+    const { f, v } = this, [sx, dx, k] = this.at, roots = codes.map((c) => f.roots[f.codes.indexOf(c)]);
+    const { e, beta, gamma } = this.solve(roots);
+    const margins = codes.map((_, j) => {
+      let m = Infinity;
+      for (const r of f.roots) if (r !== roots[j]) m = Math.min(m, this.solve(roots.map((q, i) => (i === j ? r : q))).e - e);
+      return m;
+    });
+    return {
+      sx, dx, k, beta, gamma, err: e, xtip: v.xtip, stations: this.xs, margins, xsh: v.usual ? v.xsh : 0, shift: v.shift, scale: v.scale,
+      measured: measure(v.h, this.xs, Math.max((sx * f.flat) / 2, 0.025)).map((q) => (q - beta) / gamma),
+      unit: v.usual ? v.H0 : v.scale,
+    };
   }
-  return s;
-}
-
-/** Ranked decodes. Each family (or only `fixed`) is fitted by the exact search in dp.ts; `joint`
- * false gives the fast single-pass decode instead. */
-// American Lock keys have a neck taller than the blade before the shoulder; see NECK_FAMS in
-// train/decode.py. A sharp step at x in NECK_X is taken as the shoulder for these types, the edge is
-// re-anchored there and rescaled by NECK_R, and the re-anchored decode is kept if it fits better.
-const NECK_FAMS = ['AM', 'AM5'];
-const NECK_X = [0.3, 1.7];
-const NECK_R = [1.2, 1.3];
-
-/** x of the rightmost near-vertical drop in the top edge within NECK_X, or null (decode.py neck_step). */
-export function neckStep(top: Float64Array): number | null {
-  const k = 4;
-  for (let i = top.length - k - 1; i >= 0; i--) {
-    if (top[i] - top[i + k] > 0.05 && XS[i] > NECK_X[0] && XS[i] < NECK_X[1]) return XS[Math.min(i + k, XS.length - 1)];
-  }
-  return null;
 }
 
 /** np.interp(x, xp, fp, left=NaN, right=NaN) for increasing xp. */
-function interp(x: number, xp: number[], fp: number[]): number {
+function interp(x: number, xp: ArrayLike<number>, fp: ArrayLike<number>): number {
   if (!(x >= xp[0] && x <= xp[xp.length - 1])) return NaN;
   let lo = 0, hi = xp.length - 1;
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xp[m] <= x) lo = m; else hi = m; }
@@ -527,234 +309,175 @@ export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
   const xp: number[] = [], fp: number[] = [];
   for (let i = 0; i < arr.length; i++) if (!isNaN(arr[i])) { xp.push(XS[i]); fp.push(arr[i] * r); }
   if (xp.length < 10) return out;
-  const xa = Array.from(XS), miss = Array.from(arr, (v) => (isNaN(v) ? 1 : 0));
+  const miss = Float64Array.from(arr, (v) => (isNaN(v) ? 1 : 0));
   for (let i = 0; i < arr.length; i++) {
-    const src = XS[i] / r + s;
-    const m = src >= xa[0] && src <= xa[xa.length - 1] ? interp(src, xa, miss) : 1;
-    if (!(m > 0.5)) out[i] = interp(src, xp, fp);
+    const src = XS[i] / r + s, m = interp(src, XS, miss);
+    if (m <= 0.5) out[i] = interp(src, xp, fp);
   }
   return out;
 }
 
-/** A decode point (x, y in its own frame) in crop-frame bh units. */
-export function toCrop(d: Decode, x: number, y: number): [number, number] {
-  return d.neck ? [x / d.neck[1] + d.neck[0], y / d.neck[1]] : [x, y];
-}
+// Sizes of the key, relative to the crop's, tried from the tip; how many of them are read; how many key types
+// are read in full; and the weight of the maker's log-probabilities in choosing those (decode.py).
+const TIP_SCALES = Array.from({ length: 23 }, (_, i) => 0.58 * (1.42 / 0.58) ** (i / 22));
+const TIP_VIEWS = 2;
+export const SHORTLIST = 4, COMMON = ['KW1', 'SC1', 'AM5'];
+const COARSE_MAKER = 0.004;
 
-export function decode(top: Float64Array, bot: Float64Array, fixed?: string, joint = true, pxPerBh?: number,
-  opts: { quick?: boolean; coarseOnly?: boolean; farOffset?: number | null; stamp?: string[]; coarseStore?: Map<string, DpResult[]> } = {}): Decode[] {
-  const results = decodeFrame(top, bot, fixed, joint, pxPerBh, opts);
-  if (opts.coarseOnly) return results;
-  const fams = FAMILIES.filter((f) => NECK_FAMS.includes(f.id) && (!fixed || f.id === fixed));
-  const s = fams.length ? neckStep(top) : null;
-  if (s === null) return results;
-  for (const f of fams) {
-    let alt: Decode | null = null;
-    for (const r of NECK_R) {
-      const d = decodeFrame(reframe(top, s, r), reframe(bot, s, r), f.id, joint, pxPerBh,
-        { farOffset: opts.farOffset, stamp: opts.stamp })[0];
-      if (d && (!alt || d.util > alt.util)) { d.neck = [s, r]; alt = d; }
-    }
-    if (!alt) continue;
-    const cur = results.findIndex((d) => d.family === f.id);
-    if (cur < 0 || alt.util > results[cur].util) {
-      if (cur >= 0) results.splice(cur, 1);
-      results.push(alt);
-    }
-  }
-  return results.sort((a, b) => b.util - a.util);
-}
-
-function decodeFrame(top: Float64Array, bot: Float64Array, fixed?: string, joint = true, pxPerBh?: number,
-  opts: { quick?: boolean; coarseOnly?: boolean; farOffset?: number | null; stamp?: string[]; coarseStore?: Map<string, DpResult[]> } = {}): Decode[] {
-  // With a far-face measurement the tilt is derived per family from its blank thickness.
-  const center = (f: Family): number => (opts.farOffset == null ? 1 : cosFromOffset(opts.farOffset, f.thick));
-  const rf = resFactor(pxPerBh);
-  aniso = Math.min(8, Math.max(ANISO_PRIOR, ANISO_PRIOR * rf));
+/** Set the search up for one key type: tilt, how precisely the blade height ties the depth scale. */
+function prepare(f: Family, e: Edges, loose: boolean): void {
+  const rf = resFactor(e.pxPerBh);
+  aCenter = e.farOffset == null ? 1 : cosFromOffset(e.farOffset, f.thick);
+  setACenter(aCenter);
   betaPrior = BETA_PRIOR + ((BETA_HIRES - BETA_PRIOR) * (rf - 1)) / 15;
-  geoS = (rf - 1) / 15;
-  dipThr = pxPerBh ? Math.max(0.05, 3 / pxPerBh) : 0.07;
-  const bh = bladeHeights(top, bot);
-  if (!bh) return [];
-  const { h, xsh } = bh;
-  xshG = xsh;
-  // A deep first cut can remove the uncut blade behind the shoulder: the height normalisation then
-  // rests on a cutter flank, so the depth scale is not tied to the spacing (decode.py no_plateau).
-  // Applied per family, only to types whose deepest first cut can reach the shoulder.
-  const observed = noPlateau(h, xsh);
-  const aniso0 = aniso;
-  const familySetup = (f: Family) => {
-    const loose = observed && plateauCanVanish(f);
-    setCenter(center(f));
-    setNoPlateau(loose);
-    aniso = loose ? 0.05 : aniso0;
+  aniso = loose ? 0.05 : Math.min(8, Math.max(ANISO_PRIOR, ANISO_PRIOR * rf));
+  setNoPlateau(loose);
+}
+
+interface First { view: View; line: [number, number]; H0: number; loose: boolean; coarse: DpResult[] }
+
+/** The usual view of a type and its coarse search. */
+function first(f: Family, e: Edges, store?: Map<string, First | null>): First | null {
+  const had = store?.get(f.id);
+  if (had !== undefined) return had;
+  const { top, bot } = f.stop === 'tip' && e.tail ? e.tail : e, bh = bladeHeights(top, bot);
+  let out: First | null = null;
+  if (bh) {
+    const xtip = tipX(bh.h), view: View = { h: bh.h, xtip, xsh: bh.xsh, H0: bh.H0, usual: true, shift: 0, scale: 1 };
+    if (!(f.stop === 'tip' && isNaN(xtip))) {
+      const loose = noPlateau(bh.h, bh.xsh) && plateauCanVanish(f);
+      prepare(f, e, loose);
+      out = { view, line: bh.line, H0: bh.H0, loose, coarse: dpCoarse(f, bh.h, xtip, bh.xsh, GEOM) };
+    }
+  }
+  store?.set(f.id, out);
+  return out;
+}
+
+/** The best placements of the type's nominal length back from the tip, with their coarse searches. */
+function tipViews(f: Family, e: Edges, a: First): { view: View; coarse: DpResult[] }[] {
+  const { top, bot } = e, [s0, b0] = a.line, y = new Float64Array(CW).fill(NaN);
+  let xt = NaN;
+  for (let u = 0; u < CW; u++) {
+    if (isNaN(top[u]) || isNaN(bot[u])) continue;
+    y[u] = top[u] - (s0 * XS[u] + b0);
+    if (y[u] > 0.15 * a.H0 && XS[u] > 0.5) xt = XS[u];
+  }
+  if (f.stop === 'tip' || isNaN(xt)) return [];
+  setNoPlateau(false);
+  const length = f.first + (f.pins - 1) * f.spacing + f.tail, al: [number, number, number][] = [];
+  for (const k of [-0.03, 0, 0.03]) for (const sx of [0.98, 1, 1.02]) for (let i = 0; i < 13; i++) al.push([sx, -0.12 + i * 0.02, k]);
+  const found: { q: number; view: View; coarse: DpResult[] }[] = [];
+  for (const q of TIP_SCALES) {
+    const shift = xt - q * length;
+    if (shift < XS[0] - 0.55 * q || shift > 1.7) continue;
+    const view: View = { h: reframe(y, shift, 1 / q), xtip: (xt - shift) / q, xsh: (a.view.xsh - shift) / q, H0: 1, usual: false, shift, scale: q };
+    const coarse = dpTry(f, view.h, view.xtip, 0, al, GEOM);
+    if (coarse.length) found.push({ q, view, coarse });
+  }
+  found.sort((p, r) => p.coarse[0].err - r.coarse[0].err);
+  const out: typeof found = [];
+  for (const v of found) {
+    if (out.every((w) => Math.abs(Math.log(v.q / w.q)) > 0.07)) out.push(v);
+    if (out.length === TIP_VIEWS) break;
+  }
+  return out;
+}
+
+export type Store = Map<string, First | null>;
+
+/** Lowest coarse fit error of a type (9 where it cannot be placed), for the shortlist. */
+export function coarseError(f: Family, e: Edges, store?: Store): number {
+  return first(f, e, store)?.coarse[0]?.err ?? 9;
+}
+
+/** The types worth reading in full, by coarse error, how common they are, and the maker the head and grooves point to. */
+export function shortlist(errors: { id: string; err: number }[], e: Edges): string[] {
+  const ranked = errors.map(({ id, err }) => {
+    const f = familyById(id)!;
+    return { id, s: err + 0.5 * (PRIOR[id] ?? 0.006) - COARSE_MAKER * (makerScore(f, e.head) + makerScore(f, e.grooves)) };
+  }).sort((a, b) => a.s - b.s).map((r) => r.id);
+  return ranked.filter((id, i) => i < SHORTLIST || COMMON.includes(id));
+}
+
+// How far below the best code of its type (a log-probability) one stamped on the head may score and still be taken: a key
+// that reads one step off throughout costs about 4, a misread digit 10 and more. Some 25 codes come this close, so that
+// digits which are no bitting pass once in thousands (train/stamp_check.py).
+const STAMP_SLACK = 8;
+
+/** The best reading of one key type; with `stamp`, a code read on the head is taken if the edge does not speak against it. */
+export function decodeType(f: Family, e: Edges, stamp: string[] = [], store?: Store): Decode | null {
+  const a = first(f, e, store);
+  if (!a) return null;
+  prepare(f, e, a.loose);
+  const views: { view: View; seen: Seen[] }[] = [];
+  if (a.coarse.length) views.push({ view: a.view, seen: dpSearch(f, a.view.h, a.view.xtip, a.view.xsh, GEOM, a.coarse) });
+  for (const t of tipViews(f, e, a)) views.push({ view: t.view, seen: dpSearch(f, t.view.h, t.view.xtip, 0, GEOM, t.coarse, 2) });
+  const found = rankCodes(f, views.filter((v) => v.seen.length), e.ruler ?? null, e.front, GEOM);
+  if (!found.length) return null;
+  prepare(f, e, a.loose);
+  let sum = 0;
+  for (const c of found) sum += Math.exp(c.z - found[0].z);
+  const [best, next] = found, on = found.find((c) => c.z > best.z - STAMP_SLACK && stamp.includes(c.codes.join(''))), c = on ?? best;
+  return {
+    family: f.id, name: f.name, brand: f.brand, status: f.status, codes: c.codes, share: on ? 1 : 1 / sum, stamped: !!on,
+    altCodes: on ? undefined : next?.codes, altShare: on || !next ? 0 : Math.exp(next.z - best.z) / sum, util: typeScore(f, c, e.head, e.grooves, GEOM),
+    line: a.line, ...new Fitter(f, c.view, c.at).describe(c.codes),
   };
-  const xtip = tipX(h);
-  xramp = rampStart(h, xtip);
-  const results: Decode[] = [];
-  // Tip-stop stations are placed from the tip; without one they are undefined.
-  // Coarse grid for every family; full refinement only for the FULL_FAMILIES with the lowest coarse
-  // error (a one-start refinement for the rest). A fixed family is always refined fully.
-  const fams = FAMILIES.filter((f) => (!fixed || f.id === fixed) && !(f.stop === 'tip' && isNaN(xtip)));
-  // A caller decoding the same photo twice (the worker pool) passes a store so the coarse grid of
-  // each family is searched once.
-  const coarse = new Map(fams.map((f) => {
-    familySetup(f);
-    if (!joint) return [f.id, []];
-    let c = opts.coarseStore?.get(f.id);
-    if (!c) { c = dpCoarse(f, h, xtip, xsh, GEOM); opts.coarseStore?.set(f.id, c); }
-    return [f.id, c];
-  }));
-  const order = fams.map((f) => [coarse.get(f.id)![0]?.err ?? 9, f.id] as [number, string]).sort((a, b) => a[0] - b[0]);
-  const full = new Set(order.slice(0, FULL_FAMILIES).map((o) => o[1]));
-  if (opts.quick) full.clear();
-  if (opts.coarseOnly) {
-    // Family ranking input for a parallel caller: the best coarse error per family, as `err`.
-    return order.map(([err, id]) => ({ family: id, err } as Decode));
-  }
-  for (const f of fams) {
-    familySetup(f);
-    let out: Decode | null = null;
-    const c = coarse.get(f.id)!;
-    const dp = joint && c.length ? dpDecode(f, h, xtip, xsh, GEOM, c, full.has(f.id) ? undefined : REST_TOPN) : null;
-    if (dp) {
-      const blank: Decode = {
-        family: f.id, name: f.name, brand: f.brand, status: f.status, codes: dp.idx.map((j) => f.codes[j]),
-        err: 0, score: 0, sx: dp.sx, dx: dp.dx, k: dp.k, sy: 1, stations: [], measured: [], margins: [], xtip,
-        beta: 0, gamma: 1, penalty: 0, util: 0, lse: 0,
-      };
-      const al = aligned(f, h, xtip, blank, dp.sx, dp.dx, dp.k);
-      if (al) out = refineCodes(f, h, al, xtip, 0, true);
-    }
-    if (!out) {
-      const coarse = fitFamily(f, h, xtip, range(0.9, 1.1, 0.025), range(xsh - 0.06, xsh + 0.06, 0.02), [-0.04, 0, 0.04], [1.0]);
-      if (!coarse) continue;
-      const fine = fitFamily(f, h, xtip, range(coarse.sx - 0.0125, coarse.sx + 0.0125, 0.00625),
-        range(coarse.dx - 0.01, coarse.dx + 0.01, 0.005), range(coarse.k - 0.03, coarse.k + 0.03, 0.01),
-        range(0.97, 1.03, 0.015));
-      if (!fine) continue;
-      out = { ...fine, ...refineCodes(f, h, fine, xtip) };
-    }
-    out.family = f.id; out.name = f.name; out.brand = f.brand; out.status = f.status; out.xtip = xtip;
-    out.line = bh.line; out.H0 = bh.H0; out.xsh = xsh;
-    out.score = familyScore(f, out, xsh);
-    out = ranked(f, h, bh.H0, xtip, xsh, out, dp?.seen);
-    if (fixed && opts.stamp?.length) {
-      out = withStamp(f, h, xtip, out, opts.stamp);
-      if (out.stamped) out.score = familyScore(f, out, xsh);
-    }
-    results.push(out);
-  }
-  return results.sort((a, b) => b.util - a.util);
 }
 
-/** The decode of one key type with the code rank.ts prefers (decode.py _ranked). */
-function ranked(f: Family, h: Float64Array, H0: number, xtip: number, xsh: number, r: Decode, seen?: Seen[]): Decode {
-  const list = rankCodes(f, h, H0, xtip, xsh, aCenter, seen, r, r.score - r.err, GEOM);
-  const [top, next] = list;
-  let out = r;
-  if (top.at && top.codes.join() !== r.codes.join()) {
-    const a = aligned(f, h, xtip, { ...r, codes: top.codes }, ...top.at);
-    out = a ? { ...r, ...refineCodes(f, h, a, xtip, 0, true) } : { ...r, codes: top.codes };
-  }
-  return { ...out, util: top.util, lse: top.util + Math.log(list.reduce((s, c) => s + Math.exp(c.util - top.util), 0)),
-    altCodes: next?.codes, altUtil: next?.util };
+/** Readings of a traced edge, best first: of every type on the shortlist, or only of type `fixed`. */
+export function decode(e: Edges, fixed?: string, stamp: string[] = []): Decode[] {
+  const store: Store = new Map(), fams = FAMILIES.filter((f) => !fixed || f.id === fixed);
+  const ids = shortlist(fams.map((f) => ({ id: f.id, err: coarseError(f, e, store) })), e);
+  return ids.map((id) => decodeType(familyById(id)!, e, stamp, store)).filter((r): r is Decode => r !== null).sort((p, q) => q.util - p.util);
 }
 
-// Classes of the head recogniser (train/head.py); every other brand is the last one.
-const HEAD_BRANDS = ['Kwikset', 'Schlage', 'American'];
-/** No head rules a type out: copies come with off-brand heads (rank.py HEAD_FLOOR). */
-const HEAD_FLOOR = 0.15;
-
-/** Decodes re-ranked with the probabilities of the key's head (rank.py with_head). */
-export function withHead(rows: Decode[], head: number[] | null | undefined): Decode[] {
-  if (!head) return rows;
-  const lp = head.map((p) => Math.log(Math.min(Math.max(p, HEAD_FLOOR), 1))), top = Math.max(...lp);
-  return rows.map((r) => {
-    const i = HEAD_BRANDS.indexOf(r.brand), add = HEAD_WEIGHT * (lp[i < 0 ? 3 : i] - top);
-    return { ...r, util: r.util + add, lse: r.lse + add, altUtil: r.altUtil == null ? r.altUtil : r.altUtil + add };
-  }).sort((a, b) => b.util - a.util);
-}
-
-/** Probability of the first decode's code among every candidate of every key type (decode.py probability). */
+/** Probability of the first reading: of its key type among those considered, times its code's among the type's. */
 export function probability(results: Decode[]): number {
   if (!results.length) return 0;
-  const m = Math.max(...results.map((r) => r.lse));
-  return Math.exp(results[0].util - m) / results.reduce((s, r) => s + Math.exp(r.lse - m), 0);
+  const m = Math.max(...results.map((r) => r.util));
+  return (results[0].share * Math.exp(results[0].util - m)) / results.reduce((s, r) => s + Math.exp(r.util - m), 0);
 }
 
-/** A stamped code is accepted when it fits the traced edge within this much of the best decode
- * (train/stamp_check.py --tol; on KeyNet 145 of 146 accepted stamps were right). */
-export const STAMP_TOL = 0.003;
+// A reading that puts the key's size (log scale) or shoulder (blade heights) this far from where the crop put them is
+// taken again from a crop placed by it (train/pipeline.py placed_by).
+const AGAIN_SIZE = 0.09, AGAIN_SHOULDER = 0.16;
 
-function validCodes(f: Family, codes: number[]): boolean {
-  return codes.length === f.pins && codes.every((c) => f.codes.includes(c));
-}
-
-/** Best fit of a fixed bitting near an alignment (train/truth_fit.py fit_codes). */
-function fitCodes(f: Family, h: Float64Array, xtip: number, codes: number[], near: Decode): Decode | null {
-  const blank = { ...near, codes };
-  const at = (sx: number, dx: number, k: number) => {
-    const a = aligned(f, h, xtip, blank, sx, dx, k);
-    return a ? refineCodes(f, h, a, xtip, 0, false) : null;
-  };
-  const g = (c: number, st: number) => [-1, -0.5, 0, 0.5, 1].map((t) => c + t * st);
-  let best: Decode | null = null;
-  for (const k of g(near.k, 0.01)) for (const sx of g(near.sx, 0.02)) for (const dx of g(near.dx, 0.02)) {
-    const r = at(sx, dx, k);
-    if (r && (!best || r.err < best.err)) best = r;
-  }
-  if (!best) return null;
-  let step = [0.005, 0.005, 0.005];
-  for (let it = 0; it < 20; it++) {
-    let moved = false;
-    for (const [dsx, ddx, dk] of [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]]) {
-      const r = at(best.sx + dsx * step[0], best.dx + ddx * step[1], best.k + dk * step[2]);
-      if (r && r.err < best.err - 1e-7) { best = r; moved = true; }
-    }
-    if (!moved) {
-      step = step.map((v) => v / 2);
-      if (step[0] < 0.001) break;
-    }
-  }
-  return best;
-}
-
-/** The decode with a stamped code read on the head, if one agrees with the traced edge. */
-function withStamp(f: Family, h: Float64Array, xtip: number, best: Decode, stamp: string[]): Decode {
-  for (const s of stamp) {
-    const codes = [...s].map(Number);
-    if (!validCodes(f, codes)) continue;
-    if (codes.join() === best.codes.join()) return { ...best, stamped: true };
-    const r = fitCodes(f, h, xtip, codes, best);
-    if (r && r.err <= best.err + STAMP_TOL) return { ...best, ...r, codes, stamped: true, altCodes: undefined, altUtil: undefined };
-  }
-  return best;
+/** Where a reading puts the key in the crop, if that is far from where the crop put it: the shoulder, the head side of the
+ * blade above it, and a point along the back, in blade heights. */
+export function misplaced(d: Decode): { sb: [number, number]; sh: [number, number]; bt: [number, number] } | null {
+  const x = d.shift + d.scale * d.dx, size = d.scale * d.sx;
+  if (familyById(d.family)!.stop === 'tip' || (Math.abs(Math.log(size)) <= AGAIN_SIZE && Math.abs(x) <= AGAIN_SHOULDER)) return null;
+  const [a, b] = d.line, n = Math.hypot(1, a), y = a * x + b;
+  return { sb: [x, y], sh: [x - (size * a) / n, y + size / n], bt: [x + (2.5 * size) / n, y + (2.5 * size * a) / n] };
 }
 
 export function familyById(id: string): Family | undefined {
   return FAMILIES.find((f) => f.id === id);
 }
 
+/** A point of a reading (x and height in its view) in the crop, in blade heights. */
+function toCrop(d: Decode, x: number, h: number): [number, number] {
+  const X = d.shift + d.scale * x;
+  return [X, d.line[0] * X + d.line[1] + d.unit * h];
+}
+
 /** Ideal bitting edge for a decode (optionally with edited codes) as crop-frame bh points. */
 export function profilePoints(d: Decode, codes: number[] = d.codes): [number, number][] {
   const f = familyById(d.family);
-  if (!f || !d.line || !d.H0) return [];
-  const [a, b] = d.line;
+  if (!f) return [];
   const roots = codes.map((c) => f.roots[f.codes.indexOf(c)] ?? f.roots[0]);
-  const xsTrue = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh ?? 0);
-  const o = origin(f, d.dx, d.xsh ?? 0);
-  const x0 = (d.xsh ?? 0) + 0.01;
+  const xsTrue = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh), o = origin(f, d.dx, d.xsh);
   const x1 = d.stations[d.stations.length - 1] + 0.45 * d.sx * f.spacing;
   const pts: [number, number][] = [];
-  for (let x = x0; x <= x1; x += 0.004) {
-    const xm = x - o;
-    const den = d.sx - d.k * xm;
+  for (let x = (f.stop === 'tip' ? d.xsh : Math.max(d.xsh, d.dx)) + 0.01; x <= x1; x += 0.004) {
+    const xm = x - o, den = d.sx - d.k * xm;
     if (den <= 0.1) continue;
     const xt = xm / den;
     let prof = 1.0;
     for (let i = 0; i < f.pins; i++) prof = Math.min(prof, roots[i] + Math.max(Math.abs(xt - xsTrue[i]) - f.flat / 2, 0) * f.slope);
-    pts.push(toCrop(d, x, a * x + b + d.H0 * (d.beta + (d.gamma * prof) / (1 + d.k * xt))));
+    pts.push(toCrop(d, x, d.beta + (d.gamma * prof) / (1 + d.k * xt)));
   }
   return pts;
 }
@@ -762,11 +485,8 @@ export function profilePoints(d: Decode, codes: number[] = d.codes): [number, nu
 /** Root height (crop-frame bh) of a code at station i, for drawing depth ladders. */
 export function rootY(d: Decode, i: number, code: number): number {
   const f = familyById(d.family)!;
-  const [a, b] = d.line!;
-  const x = d.stations[i];
-  const xt = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh ?? 0)[i];
-  const r = f.roots[f.codes.indexOf(code)];
-  return toCrop(d, x, a * x + b + d.H0! * (d.beta + (d.gamma * r) / (1 + d.k * xt)))[1];
+  const xt = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh)[i];
+  return toCrop(d, d.stations[i], d.beta + (d.gamma * f.roots[f.codes.indexOf(code)]) / (1 + d.k * xt))[1];
 }
 
 /** Station i's x in crop-frame bh units. */
@@ -776,14 +496,14 @@ export function stationCropX(d: Decode, i: number): number {
 
 /** The shoulder x in crop-frame bh units. */
 export function shoulderCropX(d: Decode): number {
-  return toCrop(d, d.xsh ?? 0, 0)[0];
+  return toCrop(d, familyById(d.family)!.stop === 'tip' ? d.xsh : d.dx, 0)[0];
 }
 
 export type Tier = 'high' | 'medium' | 'low';
 
 // Tiers on the probability of the first decode, set by train/fit_rank.py; mirrors decode.py.
-const CONF_HIGH = 0.61;
-const CONF_MEDIUM = 0.37;
+const CONF_HIGH = 0.84;
+const CONF_MEDIUM = 0.55;
 
 const tierOf = (p: number): Tier => (p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM ? 'medium' : 'low');
 
@@ -796,8 +516,7 @@ export function confidence(results: Decode[]): Tier {
  * higher. The app then shows both readings instead of a generic warning. */
 export function altLimits(results: Decode[]): boolean {
   const r = results[0];
-  if (!r?.altCodes || r.altUtil == null) return false;
-  const p = probability(results), q = p * Math.exp(r.altUtil - r.util);
-  const rank: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
-  return rank[tierOf(p / (1 - q))] > rank[tierOf(p)];
+  if (!r?.altCodes) return false;
+  const p = probability(results), rank: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
+  return rank[tierOf(p / (1 - (p * r.altShare) / r.share))] > rank[tierOf(p)];
 }

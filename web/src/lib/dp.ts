@@ -8,7 +8,6 @@
 // (independent of the datum) and two lookups per datum. The alignment is searched coarse to fine.
 import { CW, XS } from './geometry';
 import type { Family } from './decode';
-import { OPTS } from './options';
 import { DPCORE_WASM } from './dpcore.wasm';
 
 export interface Geometry {
@@ -18,6 +17,10 @@ export interface Geometry {
   hi(f: Family, xs: number[], sx: number): number;
 }
 
+/** Candidate uncut tops (blade heights): some real blanks are taller than the catalog (decode.py TOPS), at a cost of
+ * TOP_PRIOR * (top - 1)^2. */
+export const TOPS = [1.0, 1.04, 1.08];
+export const TOP_PRIOR = 1.0;
 const DP_SX = [0.9, 1.1, 0.01];
 const DP_DX = [-0.08, 0.08, 0.01];
 const DP_K = [-0.04, 0.04, 0.01];
@@ -151,7 +154,7 @@ export function dpFit(f: Family, h: Float64Array, xtip: number, xsh: number, sx:
   let anyCols = 0;
   while (anyCols < nValid && XS[validAll[anyCols]] < hiX) anyCols++;
   if (anyCols < 20) return null;
-  const c = useWasm && OPTS.mcap <= 0 ? getCore() : null;
+  const c = useWasm ? getCore() : null;
   const v = c ? coreViews(c) : null;
   const cH = v ? v.f.colH : colH, cXt = v ? v.f.colXt : colXt, cP = v ? v.f.colP : colP;
   let n = 0;
@@ -167,14 +170,14 @@ export function dpFit(f: Family, h: Float64Array, xtip: number, xsh: number, sx:
   const sIdx = new Int32Array(P);
   for (let i = 0; i < P; i++) { let c = 0; while (c < n && colX[c] < xs[i]) c++; sIdx[i] = c; }
   // The coarse grid fits the catalog top only; the candidate tops are tried in the fine search.
-  const tops = OPTS.mcap > 0 || coarse ? [1.0] : OPTS.tops;
+  const tops = coarse ? [1.0] : TOPS;
   const G = As.length * Bs.length * tops.length;
   const GA = v ? v.f.GA : new Float64Array(G), GB = v ? v.f.GB : new Float64Array(G);
   const GT = v ? v.f.GT : new Float64Array(G), pen = v ? v.f.pen : new Float64Array(G);
   for (let ia = 0, g = 0; ia < As.length; ia++) for (let ib = 0; ib < Bs.length; ib++) for (let it = 0; it < tops.length; it++, g++) {
     const A = As[ia] * aCenter;
     GA[g] = sx * A; GB[g] = Bs[ib]; GT[g] = tops[it];
-    pen[g] = DP_BETA_PRIOR * Bs[ib] * Bs[ib] + DP_A_PRIOR * (A - aCenter) ** 2 + OPTS.topPrior * (tops[it] - 1) ** 2;
+    pen[g] = DP_BETA_PRIOR * Bs[ib] * Bs[ib] + DP_A_PRIOR * (A - aCenter) ** 2 + TOP_PRIOR * (tops[it] - 1) ** 2;
   }
   if (c) {
     const r = wasmFit(c, n, P, f.roots.length, G, xst, sIdx, f);
@@ -193,25 +196,14 @@ function jsFit(n: number, P: number, sIdx: Int32Array, xst: number[], f: Family,
   GT: Float64Array, pen: Float64Array, G: number, sx: number): DpFit {
   const D = f.roots.length;
   const hf = f.flat / 2, slope = f.slope, roots = f.roots, codes = f.codes, macs = f.macs;
-  // V-profile of station i, code c at column col, uncapped: the blade top depends on the datum (GT)
-  // and is applied in err, or in the measured frame when the top is measured (OPTS.mcap).
-  const mcap = OPTS.mcap, mcapMax = OPTS.mcapMax;
+  // V-profile of station i, code c at column col, uncapped: the blade top depends on the datum (GT).
   const vcap = (i: number, c: number, col: number): number => {
     let d = Math.abs(colXt[col] - xst[i]) - hf;
     if (d < 0) d = 0;
     return roots[c] + d * slope;
   };
   // |h - model| for datum g at column col, where v is the profile (perspective applied here).
-  const err = (g: number, col: number, v: number, hv: number): number => {
-    if (mcap <= 0 && v > GT[g]) v = GT[g];
-    let m = GB[g] + GA[g] * v / colP[col];
-    if (mcap > 0) {
-      let top = mcap / colP[col];
-      if (mcapMax) { const st = GB[g] + GA[g] / colP[col]; if (st > top) top = st; }
-      if (m > top) m = top;
-    }
-    return Math.abs(hv - m);
-  };
+  const err = (g: number, col: number, v: number, hv: number): number => Math.abs(hv - (GB[g] + (GA[g] * Math.min(v, GT[g])) / colP[col]));
   const unary = new Float64Array(G * P * D);
   for (let c = 0; c < D; c++) {
     for (let col = 0; col < sIdx[0]; col++) {
@@ -244,14 +236,9 @@ function jsFit(n: number, P: number, sIdx: Int32Array, xst: number[], f: Family,
         VA[pa] = 0; VA[pb] = 0;
         for (let t = 0; t < m; t++) {
           const col = c0 + t, hv = colH[col], ip = 1 / colP[col];
-          if (mcap > 0) {
-            sa += err(g, col, VA[c * m + t], hv);
-            sb += err(g, col, VA[offVB + c * m + t], hv);
-          } else {
-            const va = VA[c * m + t], vb = VA[offVB + c * m + t];
-            sa += Math.abs(hv - (gb + ga * (va < gt ? va : gt) * ip));
-            sb += Math.abs(hv - (gb + ga * (vb < gt ? vb : gt) * ip));
-          }
+          const va = VA[c * m + t], vb = VA[offVB + c * m + t];
+          sa += Math.abs(hv - (gb + ga * (va < gt ? va : gt) * ip));
+          sb += Math.abs(hv - (gb + ga * (vb < gt ? vb : gt) * ip));
           VA[++pa] = sa; VA[++pb] = sb;
         }
       }
@@ -295,29 +282,31 @@ function jsFit(n: number, P: number, sIdx: Int32Array, xst: number[], f: Family,
 export interface Seen { err: number; codes: number[]; at: [number, number, number] }
 
 export interface DpResult {
-  seen?: Seen[]; // the best distinct codes at any visited alignment (rank.ts)
   err: number; sx: number; dx: number; k: number; a: number; beta: number; idx: number[];
+}
+
+/** Coarse fits (reduced datum set) at the given alignments, sorted by error. */
+export function dpTry(f: Family, h: Float64Array, xtip: number, xsh: number, al: [number, number, number][], geo: Geometry): DpResult[] {
+  const out: DpResult[] = [];
+  for (const [sx, dx, k] of al) {
+    const r = dpFit(f, h, xtip, xsh, sx, dx, k, DP_COARSE_A, DP_COARSE_BETA, geo, true);
+    if (r) out.push({ err: r.err, sx, dx, k, a: r.a, beta: r.beta, idx: r.idx });
+  }
+  return out.sort((p, q) => p.err - q.err);
 }
 
 /** Coarse alignment grid (reduced datum set), candidates sorted by error. */
 export function dpCoarse(f: Family, h: Float64Array, xtip: number, xsh: number, geo: Geometry): DpResult[] {
-  const cands: DpResult[] = [];
-  const kg = f.stop === 'tip' ? DP_K_TIP : DP_K;
+  const al: [number, number, number][] = [], kg = f.stop === 'tip' ? DP_K_TIP : DP_K;
   for (const k of grid(kg[0], kg[1], kg[2]))
     for (const sx of grid(DP_SX[0] / aCenter, DP_SX[1] / aCenter, DP_SX[2]))
-      for (const dx of grid(xsh + DP_DX[0], xsh + DP_DX[1], DP_DX[2])) {
-        const r = dpFit(f, h, xtip, xsh, sx, dx, k, DP_COARSE_A, DP_COARSE_BETA, geo, true);
-        if (r) cands.push({ err: r.err, sx, dx, k, a: r.a, beta: r.beta, idx: r.idx });
-      }
-  return cands.sort((p, q) => p.err - q.err);
+      for (const dx of grid(xsh + DP_DX[0], xsh + DP_DX[1], DP_DX[2])) al.push([sx, dx, k]);
+  return dpTry(f, h, xtip, xsh, al, geo);
 }
 
-/** Pattern search over (sx, dx, k) from the best `topn` distinct coarse minima, with exact codes and
- * the full datum grid at every point. */
-export function dpDecode(f: Family, h: Float64Array, xtip: number, xsh: number, geo: Geometry,
-  coarse?: DpResult[], topn = DP_TOPN): DpResult | null {
-  const cands = coarse ?? dpCoarse(f, h, xtip, xsh, geo);
-  if (!cands.length) return null;
+/** The best codes seen by a pattern search over (sx, dx, k) from the best `topn` distinct coarse minima, with exact
+ * codes and the full datum grid at every point (dpdecode.py dp_search). */
+export function dpSearch(f: Family, h: Float64Array, xtip: number, xsh: number, geo: Geometry, cands: DpResult[], topn = DP_TOPN): Seen[] {
   const picked: DpResult[] = [];
   for (const c of cands) {
     if (picked.every((p) => Math.abs(c.sx - p.sx) > 0.015 || Math.abs(c.dx - p.dx) > 0.015 || Math.abs(c.k - p.k) > 0.015)) picked.push(c);
@@ -335,7 +324,6 @@ export function dpDecode(f: Family, h: Float64Array, xtip: number, xsh: number, 
     }
     return r && r.fit;
   };
-  let best: DpResult | null = null;
   for (const c of picked) {
     const r0 = fitFull(c.sx, c.dx, c.k);
     if (!r0) continue;
@@ -354,17 +342,13 @@ export function dpDecode(f: Family, h: Float64Array, xtip: number, xsh: number, 
       }
       cur = nb;
     }
-    if (!best || cur.err < best.err) best = cur;
   }
-  if (best) {
-    const seen = new Map<string, Seen>();
-    for (const r of memo.values()) {
-      if (!r) continue;
-      const key = r.fit.idx.join(), was = seen.get(key);
-      if (!was) seen.set(key, { err: r.fit.err, codes: r.fit.idx.map((j) => f.codes[j]), at: r.at });
-      else if (r.fit.err < was.err) { was.err = r.fit.err; was.at = r.at; }
-    }
-    best.seen = [...seen.values()].sort((a, b) => a.err - b.err).slice(0, 24);
+  const seen = new Map<string, Seen>();
+  for (const r of memo.values()) {
+    if (!r) continue;
+    const key = r.fit.idx.join(), was = seen.get(key);
+    if (!was) seen.set(key, { err: r.fit.err, codes: r.fit.idx.map((j) => f.codes[j]), at: r.at });
+    else if (r.fit.err < was.err) { was.err = r.fit.err; was.at = r.at; }
   }
-  return best;
+  return [...seen.values()].sort((a, b) => a.err - b.err).slice(0, 24);
 }

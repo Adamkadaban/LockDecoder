@@ -1,0 +1,7 @@
+KeyNet: real Schlage SC1 keys, both faces, 512 px
+type   photos sources    automatic type given type right
+SC1       368     184        99.7%      99.7%     100.0%
+all 368 photos, 184 sources: automatic  99.7% (99% to 100%), type given  99.7% (99% to 100%)
+   high confidence: 284 photos, automatic exact in 100%
+   medium confidence: 81 photos, automatic exact in 100%
+   low confidence: 3 photos, automatic exact in 67%

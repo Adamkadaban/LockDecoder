@@ -18,7 +18,6 @@ DP_K = (-0.04, 0.04, 0.01)
 DP_K_TIP = (-0.04, 0.04, 0.005)  # tip-stop: k and sx are strongly coupled through the tip anchor
 DP_A = (0.96, 0.98, 1.0, 1.02, 1.04)  # relative to DP_A_CENTER; depth-to-spacing scale ratio; tilt up to 15 deg foreshortens one axis by up to 3.5%
 DP_BETA = tuple(np.round(np.arange(-0.07, 0.0701, 0.01), 3))
-DP_SHEAR = None  # e.g. (-0.06, 0.06, 0.02): crop-frame shear grid (x shift per unit height); None disables
 DP_TOPN = 4            # coarse minima refined on the fine grid (8 until December 2: same accuracy, slower)
 DP_TOPS_COARSE = False  # True: the coarse grid also tries decode.TOPS (same results, slower)
 DP_COARSE_DATUM = True  # coarse grid over a reduced datum set (DP_COARSE_AB); full datum grid when refining
@@ -26,13 +25,10 @@ DP_COARSE_AB = ((1.0,), (-0.06, -0.03, 0.0, 0.03, 0.06))
 DP_PATTERN = (0.01, 0.01, 0.01)  # initial sx, dx, k steps of the pattern search
 DP_PATTERN_ITERS = 12
 DP_COL_STRIDE = 2  # fit every n-th crop column (a depth step spans 7 to 12 columns); 2: about half the time, no real photo changed
-DP_TWO_STAGE = False  # True: faster, but lost a hard case on dev; the blind-tested configuration is False
-DP_PATTERN2 = (0.005, 0.005, 0.005)
 DP_BETA_PRIOR = 0.3   # soft penalty on the datum offset (err units per bh^2)
 DP_A_CENTER = 1.0  # set per photo by decode(a_center=...) from the measured tilt
 DP_GAMMA_CENTER = False  # True: prior on depth scale gamma = sx*a around 1 (tilt-consistent); False: on a around 1
 DP_A_PRIOR = 1.0  # soft penalty on (a - 1)^2: real worn keys exploit free anisotropy
-DP_POLISH_PASSES = 0  # coordinate-descent passes of decode.refine_codes after the exact search (0: keep its codes)
 
 
 def _cuts(f, xs_true, sx, dx, k, cols):
@@ -239,51 +235,36 @@ def dp_fit(f, h, xtip, sx, dx, k, a=(1.0,), beta=(0.0,), coarse=False):
     xc = XS[cols]
     s_idx = np.searchsorted(xc, xs, side="left").astype(np.int64)
     A, B, T = np.meshgrid(np.asarray(a, float) * DP_A_CENTER, np.asarray(beta, float),
-                          np.asarray(D.TOPS if D.MCAP <= 0 and (DP_TOPS_COARSE or not coarse) else (1.0,), float), indexing="ij")
+                          np.asarray(D.TOPS if DP_TOPS_COARSE or not coarse else (1.0,), float), indexing="ij")
     A, B, T = A.ravel().copy(), B.ravel().copy(), T.ravel().copy()
     pen = (D.TOP_PRIOR * (T - 1.0) ** 2 + DP_BETA_PRIOR * B ** 2
            + DP_A_PRIOR * ((sx * A if DP_GAMMA_CENTER else A) - (1.0 if DP_GAMMA_CENTER else DP_A_CENTER)) ** 2)
     args = (h[cols].astype(np.float64), xt, persp, s_idx, np.asarray(xs_true, np.float64), f.roots.astype(np.float64),
             f.codes.astype(np.int64), int(f.macs), float(f.flat), float(f.slope), float(sx), A, B, T, pen)
-    if _native is not None and D.MCAP <= 0 and DP_W_ROOT == 0.0 and DP_W_PEAK == 1.0:
+    if _native is not None and DP_W_ROOT == 0.0 and DP_W_PEAK == 1.0:
         e, idx, g = _dp_native(*args)
     else:
-        e, idx, g = _dp_core(*args, DP_OVER, _weights(f, xt, np.asarray(xs_true, np.float64)), float(D.MCAP), bool(D.MCAP_MAX))
+        e, idx, g = _dp_core(*args, DP_OVER, _weights(f, xt, np.asarray(xs_true, np.float64)), 0.0, False)
     return float(e), idx, float(A[g]), float(B[g])
 
 
 def dp_fits(f, h, xtip, al, a=(1.0,), beta=(0.0,), coarse=False):
     """dp_fit at each alignment (sx, dx, k) of al; the native core takes them in one call."""
-    if (_native is None or D.MCAP > 0 or DP_W_ROOT != 0.0 or DP_W_PEAK != 1.0 or DP_GAMMA_CENTER):
+    if (_native is None or DP_W_ROOT != 0.0 or DP_W_PEAK != 1.0 or DP_GAMMA_CENTER):
         return [dp_fit(f, h, xtip, *p, a, beta, coarse=coarse) for p in al]
     A, B, T = np.meshgrid(np.asarray(a, float) * DP_A_CENTER, np.asarray(beta, float),
                           np.asarray(D.TOPS if DP_TOPS_COARSE or not coarse else (1.0,), float), indexing="ij")
     A, B, T = A.ravel().copy(), B.ravel().copy(), T.ravel().copy()
     pen = D.TOP_PRIOR * (T - 1.0) ** 2 + DP_BETA_PRIOR * B ** 2 + DP_A_PRIOR * (A - DP_A_CENTER) ** 2
     p = np.array(al, float).reshape(-1, 3).T.copy()
-    ramp = float(D._xramp)
-    mode = 0 if np.isnan(ramp) else 1 if D.RAMP_WINDOW and f.stop == "shoulder" else 2 if D.RAMP_CLIP else 0
     err, out = np.empty(p.shape[1]), np.zeros((p.shape[1], f.pins + 1), np.int64)
     v = [np.ascontiguousarray(x, np.float64) for x in (XS, h, f.roots)] + [np.ascontiguousarray(f.codes, np.int64)]
     q = [x.ctypes.data for x in v]
     _native.batch(p.shape[1], p[0].ctypes.data, p[1].ctypes.data, p[2].ctypes.data, len(XS), q[0], q[1], float(xtip),
                   float(D._xsh), f.stop == "tip", f.pins, float(f.first), float(f.spacing), len(f.roots), q[2], q[3], int(f.macs),
-                  float(f.flat), float(f.slope), float(D.HI_FLAT), float(D.HI_PAD), mode, ramp, DP_COL_STRIDE, len(A),
+                  float(f.flat), float(f.slope), 1.0, float(D.HI_PAD), 0, float("nan"), DP_COL_STRIDE, len(A),
                   A.ctypes.data, B.ctypes.data, T.ctypes.data, pen.ctypes.data, DP_OVER, err.ctypes.data, out.ctypes.data)
     return [None if e != e else (e, o[:-1], float(A[o[-1]]), float(B[o[-1]])) for e, o in zip(err.tolist(), out)]
-
-
-def deshear(h, s):
-    """Remove a horizontal shear x_c = x + s * y from a measured profile (resampled to XS)."""
-    if s == 0.0:
-        return h
-    ok = ~np.isnan(h)
-    if ok.sum() < 2:
-        return h
-    xp = np.maximum.accumulate(XS[ok] - s * h[ok])
-    out = np.interp(XS, xp, h[ok])
-    out[(XS < xp[0]) | (XS > xp[-1])] = np.nan
-    return out
 
 
 def dp_coarse(f, h, xtip, xsh):
@@ -300,103 +281,41 @@ def dp_coarse(f, h, xtip, xsh):
     return cands
 
 
-def dp_decode(f, h0, xtip0, xsh, coarse=None, topn=None):
-    """Grid search over shear and alignment with exact codes at each grid point; returns a result
-    dict in the decode.refine_codes format (codes polished with the datum least squares)."""
-    def grid(lo, hi, st):
-        return np.arange(lo, hi + st / 2, st)
-
-    profiles = {}
-    cands = []
-    dxg = DP_DX_FAM.get(f.id, DP_DX)
-    if coarse is not None and not DP_SHEAR:
-        profiles[0.0] = (h0, xtip0)
-        cands = list(coarse)
-    for sh in ([] if cands else (grid(*DP_SHEAR) if DP_SHEAR else [0.0])):
-        sh = round(float(sh), 6)
-        h = deshear(h0, sh)
-        xtip = D.tip_x(h) if sh else xtip0
-        profiles[sh] = (h, xtip)
-        for k in grid(*(DP_K_TIP if f.stop == "tip" else DP_K)):
-            for sx in grid(DP_SX[0] / DP_A_CENTER, DP_SX[1] / DP_A_CENTER, DP_SX[2]):
-                for dx in grid(xsh + dxg[0], xsh + dxg[1], dxg[2]):
-                    r = dp_fit(f, h, xtip, sx, dx, k, *(DP_COARSE_AB if DP_COARSE_DATUM else (DP_A, DP_BETA)), coarse=True)
-                    if r is not None:
-                        cands.append((r[0], sx, dx, k, r[2], r[3], r[1], sh))
-    if not cands:
-        return None
-    cands.sort(key=lambda c: c[0])
+def dp_search(f, h, xtip, xsh, coarse, topn=None):
+    """The best codes seen by a fine search over alignments from the best distinct ones of dp_coarse, with the full datum
+    grid at every point: [(error, code, (sx, dx, k))], best first."""
     picked = []
-    for c in cands:
-        if all(abs(c[1] - p[1]) > 0.015 or abs(c[2] - p[2]) > 0.015 or abs(c[3] - p[3]) > 0.015 or c[7] != p[7]
-               for p in picked):
+    for c in coarse:
+        if all(abs(c[1] - p[1]) > 0.015 or abs(c[2] - p[2]) > 0.015 or abs(c[3] - p[3]) > 0.015 for p in picked):
             picked.append(c)
         if len(picked) == (topn or DP_TOPN):
             break
-    seen = {}  # full-datum fits: best error per distinct code vector (for the alternative margin)
+    seen = {}  # best error and alignment per distinct code
 
-    def note(r, p):
-        key = r[1].tobytes()
-        if r[0] < seen.get(key, (np.inf,))[0]:
-            seen[key] = (r[0], r[1].copy(), p)
+    def fit(al):
+        out = dp_fits(f, h, xtip, al, DP_A, DP_BETA)
+        for p, r in zip(al, out):
+            if r is not None and r[0] < seen.get(r[1].tobytes(), (np.inf,))[0]:
+                seen[r[1].tobytes()] = (r[0], r[1].copy(), p)
+        return out
 
-    def pattern(cur, h, xtip, sh, step, iters, ab):
-        """Move to the best neighbour on a (sx, dx, k) stencil, halving the step when the centre is best."""
-        st = list(step)
-        for _ in range(iters):
-            nb = cur
-            al = [(cur[1] + dsx, cur[2] + ddx, cur[3] + dk) for dk in (-st[2], 0.0, st[2]) for dsx in (-st[0], 0.0, st[0])
-                  for ddx in (-st[1], 0.0, st[1]) if not dk == dsx == ddx == 0.0]
-            for p, r in zip(al, dp_fits(f, h, xtip, al, *ab)):
-                if r is not None and ab is not DP_COARSE_AB:
-                    note(r, p)
-                if r is not None and r[0] < nb[0] - 1e-9:
-                    nb = (r[0], *p, r[2], r[3], r[1], sh)
-            if nb is cur:
-                if st[0] <= step[0] / 4:
-                    break
-                st = [x / 2 for x in st]
-            cur = nb
-        return cur
-
-    # Stage 1: pattern search from each coarse minimum over the reduced datum set. Stage 2: from the
-    # best point, a short pattern search over the full datum grid.
-    ab1 = DP_COARSE_AB if DP_TWO_STAGE else (DP_A, DP_BETA)
-    best = None
     for c in picked:
-        sx, dx, k, sh = c[1], c[2], c[3], c[7]
-        h, xtip = profiles[sh]
-        r = dp_fit(f, h, xtip, sx, dx, k, *ab1)
+        at = c[1:4]
+        r = fit([at])[0]
         if r is None:
             continue
-        if ab1 is not DP_COARSE_AB:
-            note(r, (sx, dx, k))
-        cur = pattern((r[0], sx, dx, k, r[2], r[3], r[1], sh), h, xtip, sh, DP_PATTERN, DP_PATTERN_ITERS, ab1)
-        if best is None or cur[0] < best[0]:
-            best = cur
-    if best is not None and DP_TWO_STAGE:
-        _, sx, dx, k, _, _, _, sh = best
-        h, xtip = profiles[sh]
-        r = dp_fit(f, h, xtip, sx, dx, k, DP_A, DP_BETA)
-        if r is not None:
-            best = pattern((r[0], sx, dx, k, r[2], r[3], r[1], sh), h, xtip, sh, DP_PATTERN2, DP_PATTERN_ITERS, (DP_A, DP_BETA))
-    if best is None:
-        return None
-    e, sx, dx, k, a, beta, idx, sh = best
-    h, xtip = profiles[sh]
-    start = D._aligned(f, h, xtip, dict(codes=f.codes[idx].tolist()), sx, dx, k)
-    if start is None:  # stations fall outside the measured edge: caller falls back (as in dp.ts)
-        return None
-    out = D.refine_codes(f, h, start, xtip, passes=DP_POLISH_PASSES)
-    out["dp_err"] = e
-    # How much worse the best different bitting fits at any alignment the search visited: a worn
-    # key between two bittings that need slightly different alignments shows a small value here
-    # while every single-cut margin at the chosen alignment looks safe.
-    alts = [v for k_, v in seen.items() if k_ != idx.tobytes()]
-    alt = min(alts, key=lambda v: v[0]) if alts else None
-    out["alt_margin"] = float(alt[0] - e) if alt else 1.0
-    out["alt_codes"] = f.codes[alt[1]].tolist() if alt else None
-    out["shear"] = sh
-    # The best codes the search saw and where (rank.py).
-    out["seen"] = [(float(v[0]), f.codes[v[1]].tolist(), v[2]) for v in sorted(seen.values(), key=lambda v: v[0])[:24]]
-    return out
+        best, st = r[0], list(DP_PATTERN)
+        for _ in range(DP_PATTERN_ITERS):  # move to the best neighbour, halving the step when the centre is best
+            al = [(at[0] + dsx, at[1] + ddx, at[2] + dk) for dk in (-st[2], 0.0, st[2]) for dsx in (-st[0], 0.0, st[0])
+                  for ddx in (-st[1], 0.0, st[1]) if not dk == dsx == ddx == 0.0]
+            moved = None
+            for p, r in zip(al, fit(al)):
+                if r is not None and r[0] < best - 1e-9:
+                    best, moved = r[0], p
+            if moved is not None:
+                at = moved
+                continue
+            if st[0] <= DP_PATTERN[0] / 4:
+                break
+            st = [x / 2 for x in st]
+    return [(float(v[0]), f.codes[v[1]].tolist(), v[2]) for v in sorted(seen.values(), key=lambda v: v[0])[:24]]
