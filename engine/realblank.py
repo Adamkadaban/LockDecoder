@@ -200,7 +200,8 @@ def relief(k, rng, shape, px, seen, RES=RES):
         elif r < 0.45:
             text(code, bx, cy + rng.uniform(-2, 2), rng.uniform(1.6, 2.8), spread=rng.uniform(0.1, 0.4))
         elif r < 0.85:
-            w = {"kwikset": ["KWIKSET", "KW1"], "master": ["MASTER", "M1"], "best": ["BEST", "A", "1A"], "american": ["AMERICAN", "MASTER"]}.get(k.style, ["YALE", "WEISER", "SARGENT", "ARROW", "CORBIN"])
+            w = {"kwikset": ["KWIKSET", "KW1"], "master": ["MASTER", "M1"], "best": ["BEST", "A", "1A"], "american": ["AMERICAN", "MASTER"], "corbin": ["CORBIN", "RUSSWIN"], "titan": ["TITAN", "KWIKSET"],
+                 **{m: [m.upper()] for m in ("weiser", "arrow", "sargent", "lockwood", "yale")}}.get(k.style, ["YALE", "WEISER", "SARGENT", "ARROW", "CORBIN"])
             text(rng.choice(w * 3 + WORDS), bx, cy, rng.uniform(1.6, 2.6))
         if rng.random() < 0.06:  # knurled grip
             u, v = np.meshgrid(np.arange(shape[1]) / RES, np.arange(shape[0]) / RES)

@@ -10,12 +10,13 @@ get generated profiles.
 """
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
 import shapely
 from shapely.affinity import scale as shp_scale, translate
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from specs import IN
@@ -29,10 +30,8 @@ SCHLAGE_OTHERS = [k for k in DATA["profiles"] if k.startswith("SC-") and k not i
 MEASURED = {"AM": (("AM", 0.75),), "AM5": (("AM", 0.75),), "Y1": (("Y1", 0.8),), "Y2": (("Y1", 0.8),), "WR5": (("WR5", 0.75),),
             "WR6": (("WR5", 0.75),), "SA": (("SA-LA", 0.65),), "SA5": (("SA-LA", 0.65),), "LSA5": (("SA-LA", 0.65),), "AR": (("AR1", 0.75),),
             "CR6": (("CR-L4", 0.45), ("CR-60", 0.35)), "LW4": (("LW4", 0.75),), "LW5": (("LW4", 0.75),)}
-# Last cut to tip, from hand-marked photos; types not listed here use GENERIC_TAIL. Types whose catalog entry
-# has a blade_len use that.
-TAIL = {"AM": (3.5, 4.1), "AM5": (4.1, 4.7), "M1": (3.9, 4.4), "Y1": (4.9, 5.4), "Y2": (5.3, 5.8), "CR6": (4.5, 5.2)}
-GENERIC_TAIL = (4.3, 5.9)
+OFF_BRAND = float(os.environ.get("OFF_BRAND", "0.25"))  # share of Kwikset, Schlage and American Lock keys with another bow, as copies have
+GENERIC_TAIL = (4.3, 5.9)  # last cut to tip of types without a blade_len in the catalog
 DATA_NOSE = max(x for x, _ in DATA["outlines"]["BEST"][0])  # how far the model's nose reaches past the tip stop
 FAR = 1e3
 
@@ -275,10 +274,80 @@ def blade_blank(H, L, rng, american=False):
     return p.union(box(-3, 0, L * 0.5, H)), L - apex / b + d - 0.3
 
 
+# The makers whose factory keys have a bow of their own shape (makers_bow), by the first two letters of their types.
+MAKERS = {"WR": "weiser", "AR": "arrow", "SA": "sargent", "CR": "corbin", "LW": "lockwood", "Y1": "yale", "Y2": "yale"}
+TITAN = float(os.environ.get("TITAN", "0.55"))  # share of Kwikset's 6-pin keys with the Titan's bow, not that of the KW1
+OWN_BOW = float(os.environ.get("OWN_BOW", "0.65"))  # share of their keys that have it
+
+
+def makers_bow(maker, H, rng):
+    """Neck and bow of a factory key of one of MAKERS, or of Kwikset's 6-pin Titan, drawn after photos, with some scatter. Returns the
+    same as neck_and_bow."""
+    cy, both = H / 2 + rng.uniform(-0.5, 0.5), True  # shoulders above and below the blade
+    lobed = maker == "titan" or maker == "corbin" and rng.random() < 0.8 or maker == "sargent" and rng.random() < 0.4 or maker == "yale" and rng.random() < 0.1
+    up, down, joint = rng.uniform(1.8, 3.0), rng.uniform(1.0, 2.8), rng.uniform(0.6, 2.2)
+    if lobed:  # an oval across the key, and a lobe with a round hole at its end (Titan: with three corners)
+        n, a, b, r = rng.uniform(3.5, 6.5), rng.uniform(24, 29), rng.uniform(13, 17), rng.uniform(5.3, 7.2)
+        oval = round_corners(shp_scale(Point(-n - b / 2, cy).buffer(1, 32), b / 2, a / 2).union(box(-n - 0.62 * b, cy - 0.40 * a, -n - 0.38 * b, cy + 0.40 * a)), 1, 1)
+        lobe = Point(-n - b - rng.uniform(-2.5, 1.0), cy).buffer(r, 32)
+        bow = round_corners(oval.union(lobe), 0, rng.uniform(1.5, 5))
+        x, w = lobe.centroid.x - rng.uniform(0, 1), rng.uniform(2.4, 3.6)
+        hole = (Polygon([(x - 1.2 * w, cy), (x + 0.8 * w, cy - 1.25 * w), (x + 0.8 * w, cy + 1.25 * w)]).buffer(-0.5).buffer(0.5) if maker == "titan" else
+                Point(x, cy).buffer(w, 5 if maker == "corbin" and rng.random() < 0.4 else 24))
+    elif maker == "weiser":  # a wide rectangle and a small loop
+        n, a, b, loop = rng.uniform(4.4, 6.6), rng.uniform(23.5, 29), rng.uniform(15.5, 18.5), rng.uniform(3.6, 5.2)
+        x, w0, w1 = -n - b, rng.uniform(6.8, 8.4), rng.uniform(5.4, 6.8)
+        bow = round_corners(box(x, cy - a / 2, -n, cy + a / 2), rng.uniform(1.2, 3.6), 0)
+        bow = round_corners(bow.union(Polygon([(x + 1, cy - w0), (x + 1, cy + w0), (x - loop, cy + w1), (x - loop, cy - w1)])), 0.8, 0.8)
+        hole = box(x - loop + 1.4, cy - w1 + 1.2, x + rng.uniform(-0.4, 0.4), cy + w1 - 1.2).buffer(-0.4).buffer(0.4)
+    elif maker == "arrow":  # nearly square, with a lobe
+        n, a, b, r = rng.uniform(4.0, 6.0), rng.uniform(20.5, 25), rng.uniform(12.5, 16.5), rng.uniform(4.9, 6.6)
+        square = Polygon([(-n, cy - a / 2), (-n, cy + a / 2), (-n - b, cy + a * rng.uniform(0.40, 0.5)), (-n - b, cy - a * rng.uniform(0.40, 0.5))])
+        lobe = Point(-n - b - rng.uniform(-0.5, 2.0), cy).buffer(r, 32)
+        bow = round_corners(round_corners(square, rng.uniform(1.2, 3), 0).union(lobe), 0, rng.uniform(0.8, 3))
+        hole = Point(lobe.centroid.x - rng.uniform(0, 1), cy).buffer(rng.uniform(2.3, 3.2), 24)
+    elif maker in ("lockwood", "yale"):  # a disc, with a nub on the neck or a high shoulder above only
+        n, r = rng.uniform(4.0, 6.0), rng.uniform(11.8, 13.6)
+        c = -n - r + 0.8
+        bow = Point(c, cy).buffer(r, 48)
+        if maker == "yale":
+            hole = Point(c - r + rng.uniform(6.2, 8.2), cy).buffer(rng.uniform(3.0, 4.3), 24)
+        else:
+            w, h = rng.uniform(4.2, 7.5), rng.uniform(6.0, 8.0)
+            hole = Polygon([(c - 1.5, cy - h), (c - 1.5, cy + h), (c - 1.5 - w, cy + 0.6 * h), (c - 1.5 - w, cy - 0.6 * h)]).buffer(-0.8).buffer(0.8)
+        both, down = False, 0.0
+        joint = rng.uniform(1.5, 6)
+    else:  # sargent (and others for its keyway): flared, widest near the blade, with a three-cornered or half-round hole
+        n, a, b = rng.uniform(3.8, 6.8), rng.uniform(24, 28.5), rng.uniform(13.5, 18)
+        f, s = a * rng.uniform(0.70, 0.92), rng.uniform(2.0, 5.0)
+        bow = round_corners(Polygon([(-n, cy - 0.27 * a), (-n, cy + 0.27 * a), (-n - s, cy + a / 2), (-n - b, cy + f / 2), (-n - b, cy - f / 2), (-n - s, cy - a / 2)]),
+                            rng.uniform(1.5, 3.5), 0)
+        x, w, h = -n - b + rng.uniform(1.6, 2.6), rng.uniform(3.4, 5.2), rng.uniform(3.0, 4.6)
+        hole = (Polygon([(x, cy - h), (x, cy + h), (x + w, cy + 0.6), (x + w, cy - 0.6)]).buffer(-0.5).buffer(0.5) if rng.random() < 0.6 else
+                Point(x, cy).buffer(h, 24).intersection(box(x, -99, x + w, 99)))
+        down = rng.uniform(0.8, 2.0)
+    if both or maker == "lockwood" and rng.random() < 0.5:
+        neck = round_corners(box(-n - 4, -down, 0, H + up), min(rng.uniform(0.1, 1.2), 0.45 * n), 0).union(box(-n - 1, 0.1 * H, 0, 0.9 * H))
+        parts = [bow, neck]
+    else:
+        x, r = -rng.uniform(0.9, 2.2), rng.uniform(0.8, 1.3)
+        parts = [bow, box(-n - 4, 0, 0, H), Point(x, H + rng.uniform(0.6, 1.8)).buffer(r, 12)]
+        if maker == "yale":
+            parts.append(Point(x - rng.uniform(-0.5, 0.8), -rng.uniform(0.0, 0.6)).buffer(0.9 * r, 12))
+    body = round_corners(unary_union(parts), 0, joint).intersection(box(-99, -99, 0, 99)).union(box(-0.5, 0, 0, H * 0.99)).difference(hole)
+    if body.geom_type != "Polygon":
+        body = max(body.geoms, key=lambda g: g.area)
+    return body, (bow.buffer(-rng.uniform(0.8, 1.8)) if rng.random() < 0.6 else None)
+
+
 def neck_and_bow(H, rng, kind=None, end=0.0):
     """Neck and bow of the types without a model, the neck ending at x = end. Returns (polygon with holes, coined line
     to press into the bow)."""
-    kind = kind or rng.choices(["round", "trapezoid", "rect", "kwikset", "schlage", "blob"], [28, 12, 22, 14, 10, 14])[0]
+    kind = kind or rng.choices(["round", "trapezoid", "rect", "kwikset", "schlage", "blob", "maker"], [31, 13, 25, 4, 4, 17, 6])[0]
+    if kind == "maker":
+        kind = rng.choice([*MAKERS.values()])
+    if kind == "titan" or kind in MAKERS.values():
+        return makers_bow(kind, H, rng)
     if kind in ("kwikset", "schlage"):
         p, _ = model_outline("KW1" if kind == "kwikset" else "SC1", H, 27.0, rng)
         return p.intersection(box(-99, -99, 0, 99)), None
@@ -353,8 +422,8 @@ def cutter(fam, rng):
     return angle, min(flat, 0.6 * fam.spacing)
 
 
-def cut_zone(fam, bitting, L, H, angle=None, flat=None):
-    """What the cutter removes: a flat with slopes at every cut."""
+def cut_zone(fam, bitting, L, H, angle=None, flat=None, start=0.0):
+    """What the cutter removes: a flat with slopes at every cut. It leaves the shoulder, which ends at x = start, alone."""
     slope = 1.0 / math.tan(math.radians((angle or fam.cutter_angle) / 2))
     top = H + 12.0
     v = []
@@ -362,7 +431,7 @@ def cut_zone(fam, bitting, L, H, angle=None, flat=None):
         x, r = fam.cut_x(i, L), fam.root_height(code)
         w = (flat or fam.flat) / 2
         v.append(Polygon([(x - w, r), (x + w, r), (x + w + (top - r) / slope, top), (x - w - (top - r) / slope, top)]))
-    return unary_union(v).intersection(box(0, 0, FAR, FAR))
+    return unary_union(v).intersection(box(start, 0, FAR, FAR))
 
 
 # ------------------------------------------------------------------ the key
@@ -416,12 +485,14 @@ def design(fam, bitting, rng, wear=0.0):
     # Length from the shoulder to the tip (from the bow to the tip stop where cuts are measured from the tip).
     if fam.stop == "tip":
         L = rng.uniform(32.8, 35.5) if n == "BEST7" else fam.blade_len + rng.uniform(1.0, 6.0)
-    elif c.get("blade_len") or n == "KW1P":  # KW1P: older depths on the KW1 blank
-        L = (c.get("blade_len") or CATALOG["KW1"]["blade_len"]) * IN + max(-0.4, min(0.4, rng.gauss(0, 0.15)))
+    elif c.get("blade_len"):
+        L = c["blade_len"] * IN + max(-0.4, min(0.4, rng.gauss(0, 0.15)))
     else:
-        L = fam.first_cut + (fam.pins - 1) * fam.spacing + rng.uniform(*TAIL.get(n, GENERIC_TAIL))
+        L = fam.first_cut + (fam.pins - 1) * fam.spacing + rng.uniform(*GENERIC_TAIL)
     coin = None
-    if brand in ("KW", "SC", "M1", "BEST7"):
+    copy = brand in ("KW", "SC", "AM", "AM5") and rng.random() < OFF_BRAND
+    titan = n == "KW10" and not copy and rng.random() < TITAN
+    if brand in ("KW", "SC", "M1", "BEST7") and not copy and not titan:
         model = {"KW": "KW1", "M1": "M1", "BEST7": "BEST"}.get(brand, n)
         nose = c["nose"] * IN / DATA_NOSE + rng.uniform(-0.05, 0.05) if c.get("nose") else 1.0
         blank, back_end = model_outline(model, H, L, rng, nose)
@@ -429,16 +500,21 @@ def design(fam, bitting, rng, wear=0.0):
     else:
         american = n in ("AM", "AM5")
         blade, back_end = blade_blank(H, L, rng, american)
-        style = "american" if american else "generic"
+        american = american and not copy
+        style = "american" if american else "titan" if titan else MAKERS[n[:2]] if n[:2] in MAKERS and rng.random() < OWN_BOW else "generic"
         # The cuts of American Lock keys keep their distance from the tip; the neck of other makers' blanks may end early or late.
         end = rng.uniform(-0.3, 0.36) * H if american and rng.random() < 0.3 else 0.0
         k.shoulder = end
-        head, coin = neck_and_bow(H, rng, "american" if american else None, end)
+        head, coin = neck_and_bow(H, rng, None if style == "generic" else style, end)
         blank = unary_union([blade.intersection(box(min(0.0, end) - 0.2, -1, 99, 99)), head]).buffer(1e-3, join_style=2).buffer(-1e-3, join_style=2)
+    if c.get("shoulder_ahead") and rng.random() < 0.8:  # some blanks have it level with the other shoulder
+        k.ahead = c["shoulder_ahead"] * IN
+        top = max(blank.intersection(LineString([(-0.3, H / 2), (-0.3, FAR)])).bounds[3], 1.15 * H)
+        blank = blank.union(box(-0.4, H / 2, k.ahead, top))
     blank = round_corners(blank, 0, rng.uniform(0.05, 0.4))
     if blank.geom_type != "Polygon":
         blank = max(blank.geoms, key=lambda g: g.area)
-    P = blank.difference(cut_zone(fam, bitting, L, H, *cutter(fam, rng)))
+    P = blank.difference(cut_zone(fam, bitting, L, H, *cutter(fam, rng), getattr(k, "ahead", 0.0)))
     r = max(wear, rng.choice([0.0, 0.02, 0.05]))
     if r > 0:  # wear rounds the peaks and, less, the roots
         P = P.buffer(-r, quad_segs=4).buffer(r, quad_segs=4)
@@ -481,7 +557,7 @@ def design(fam, bitting, rng, wear=0.0):
 def landmarks(k):
     """As specs.landmarks: shoulder at the cut edge and at the back, end of the straight back, tip."""
     x = getattr(k, "shoulder", 0.0)
-    return {"shoulder_bit": (x, k.H), "shoulder_back": (x, 0.0), "back_tip": (k.back_end - 0.2, 0.0), "tip": (k.tip_x, k.tip_y)}
+    return {"shoulder_bit": (x + getattr(k, "ahead", 0.0), k.H), "shoulder_back": (x, 0.0), "back_tip": (k.back_end - 0.2, 0.0), "tip": (k.tip_x, k.tip_y)}
 
 
 # ------------------------------------------------------------------ edges seen in a photo
