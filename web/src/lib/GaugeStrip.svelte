@@ -3,7 +3,7 @@
   // per cut. Tap a cut to select it; with a mouse, a rung can be clicked directly.
   import { onMount } from 'svelte';
   import { CH, CW, XS, bhToCrop } from './geometry';
-  import { familyById, profilePoints, rootY, type Decode, stationCropX, shoulderCropX } from './decode';
+  import { familyById, profilePoints, rootY, type Decode, stationCropX, shoulderCropX, tipCropX } from './decode';
   import type { RGBAImage } from './image';
 
   interface Props {
@@ -29,7 +29,7 @@
   // Visible window of the crop: shoulder to just past the tip, cut region vertically.
   const win = $derived.by(() => {
     const [u0] = bhToCrop(shoulderCropX(decode) - 0.25, 0);
-    const [u1] = bhToCrop(decode.xtip + 0.2, 0);
+    const [u1] = bhToCrop(tipCropX(decode) + 0.2, 0);
     const [, v0] = bhToCrop(0, 1.42);
     const [, v1] = bhToCrop(0, -0.12);
     return { u0: Math.max(0, u0), u1: Math.min(CW, u1), v0: Math.max(0, v0), v1: Math.min(CH, v1) };
@@ -79,7 +79,7 @@
 
     // Depth ladders with a position number above each.
     decode.stations.forEach((_, i) => {
-      const x = stationCropX(decode, i);
+      const x = stationCropX(decode, i, codes[i]);
       const [cu] = bhToCrop(x, 0);
       const ys = fam!.codes.map((c) => rootY(decode, i, c));
       const [, vTop] = bhToCrop(x, Math.max(...ys) + 0.05);
@@ -134,7 +134,7 @@
     const v = win.v0 + (e.clientY - r.top) / s;
     let station = -1, best = Infinity;
     decode.stations.forEach((_, i) => {
-      const x = stationCropX(decode, i);
+      const x = stationCropX(decode, i, codes[i]);
       const [cu] = bhToCrop(x, 0);
       const d = Math.abs(cu - u);
       if (d < best) { best = d; station = i; }

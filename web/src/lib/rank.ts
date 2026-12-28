@@ -45,6 +45,10 @@ export interface Candidate {
   behind: number; // how far the edge alone puts it behind the best code
 }
 
+/** What a code measures at an alignment, kept for when the digits on the head are known: its score without the profile's misfit,
+ * and that once it was needed, as it takes longest. */
+export interface Row { codes: number[]; at: Align; view: View; base: number; r: number[]; M: Measured; misfit?: number }
+
 const soft = (v: number, width: number) => Math.log1p((v / width) ** 2);
 
 export function median(v: number[]): number {
@@ -85,7 +89,7 @@ const edgeFloor = (f: Family, best: number) => best + Math.min(-0.56 * (best + 1
 
 /** The digits read on the head that are a whole code of a type, tip first too, or one with a digit added. Depth 10 is stamped
  * as 0. */
-function stampedCodes(f: Family, stamps: StampCandidate[]): number[][] {
+export function stampedCodes(f: Family, stamps: StampCandidate[]): number[][] {
   const depths = (d: string) => f.codes.filter((c) => c % 10 === +d), n = f.pins, whole = new Set<string>();
   for (const { digits: s } of stamps) {
     if (s.length === n) whole.add(s).add([...s].reverse().join(''));
@@ -216,17 +220,13 @@ function rulerDepth(f: Family, rows: { d: number; m: number[] }[], roots: number
   return [Math.min(6, Math.max(-6, at)), spread];
 }
 
-/** Where a code fits best among the views and alignments the search tried, and its error there (decode.ts placed). */
-export type Place = (codes: number[]) => { view: View; at: Align; err: number };
-
-/** The candidate codes of one type over all views, each once, best first. `stamps`: digits read on the head; those that are
- * a whole code are candidates themselves. */
-export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: { x: Float64Array; y: Float64Array } | null, front: boolean, geo: Geometry,
-  stamps: StampCandidate[] = [], placed?: Place): Candidate[] {
+/** The candidate codes of one type over all views, or only the code `only`, with what they measure. */
+export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: { x: Float64Array; y: Float64Array } | null, front: boolean, geo: Geometry,
+  only?: string): Row[] {
   const W = WEIGHTS, centre = CENTRES[f.id.slice(0, 2)] ?? [0, 0, 0];
   const steps = ruler && f.stop !== 'tip' ? rulerHeights(f, ruler.x, ruler.y) : [];
-  const all: (Candidate & { r: number[]; M: Measured })[] = [];
-  const add = (view: View, seen: Seen[], only?: string) => {
+  const all: Row[] = [];
+  for (const { view, seen } of views) {
     const memo = new Map<string, Measured>();
     const at = (p: Align): Measured => {
       const key = p.join();
@@ -271,30 +271,28 @@ export function rankCodes(f: Family, views: { view: View; seen: Seen[] }[], rule
         const [deep, spread] = rulerDepth(f, steps, roots);
         u += W[5] * soft(spread, 0.2) + W[7] * soft(deep - centre[front ? 2 : 1], 0.4);
       }
-      all.push({ codes: c.codes, at: c.at, view, z: u, stamp: stampEvidence(c.codes, stamps), behind: 0, r: roots, M });
+      all.push({ codes: c.codes, at: c.at, view, base: u, r: roots, M });
     }
-  };
-  for (const { view, seen } of views) add(view, seen);
-  if (placed && views.length) for (const codes of stampedCodes(f, stamps)) {
-    const key = codes.join();
-    if (all.some((c) => c.codes.join() === key)) continue;
-    const { view, at, err } = placed(codes);
-    add(view, [{ err, codes, at }], key);
   }
-  // The profile's misfit takes longest and only lowers a score: codes that have no chance go without.
-  all.sort((p, q) => q.z - p.z);
+  return all;
+}
+
+/** The codes among `rows`, each once, best first. `stamps`: digits read on the head. */
+export function rankCodes(f: Family, rows: Row[], stamps: StampCandidate[] = []): Candidate[] {
+  // The profile's misfit only lowers a score: codes that have no chance go without.
   let best = -Infinity;
-  const kept: typeof all = [], out = new Map<string, Candidate>();
-  for (const c of all) {
-    if (c.z < best - NEGLIGIBLE && !c.stamp) continue;
-    c.z += W[3] * profile(f, c.r, c.M);
-    best = Math.max(best, c.z);
-    kept.push(c);
+  const kept: (Candidate & { edge: number })[] = [], out = new Map<string, Candidate>();
+  for (const c of rows.slice().sort((p, q) => q.base - p.base)) {
+    const stamp = stampEvidence(c.codes, stamps);
+    if (c.base < best - NEGLIGIBLE && !stamp) continue;
+    const edge = c.base + WEIGHTS[3] * (c.misfit ??= profile(f, c.r, c.M));
+    best = Math.max(best, edge);
+    kept.push({ codes: c.codes, at: c.at, view: c.view, z: edge, stamp, behind: 0, edge });
   }
   const floor = kept.some((c) => c.stamp) ? edgeFloor(f, best) : -Infinity;
-  for (const c of kept) {
-    const z = Math.max(c.z, floor) + Math.log1p(Math.exp(-Math.abs(c.z - floor))) + c.stamp, key = c.codes.join(), was = out.get(key);
-    if (!was || z > was.z) out.set(key, { codes: c.codes, at: c.at, view: c.view, z, stamp: c.stamp, behind: best - c.z });
+  for (const { edge, ...c } of kept) {
+    const z = Math.max(edge, floor) + Math.log1p(Math.exp(-Math.abs(edge - floor))) + c.stamp, key = c.codes.join(), was = out.get(key);
+    if (!was || z > was.z) out.set(key, { ...c, z, behind: best - edge });
   }
   return [...out.values()].sort((p, q) => q.z - p.z);
 }

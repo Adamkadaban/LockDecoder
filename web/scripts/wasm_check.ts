@@ -12,7 +12,7 @@ const run = (c: any, wasm: boolean) => {
   const e = edgesOf(c), t0 = performance.now();
   const auto = decode(e), given = decode(e, c.family);
   const ms = performance.now() - t0;
-  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.util, d.share, d.altCodes ?? null]), given.map((d) => [d.codes, d.share]), confidence(auto)]);
+  const key = JSON.stringify([auto.map((d) => [d.family, d.codes, d.util, d.p, d.altCodes ?? null, d.altP]), given.map((d) => [d.codes, d.p, d.altP]), confidence(auto)]);
   return { key, ms };
 };
 setWasm(true);

@@ -79,7 +79,7 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { photos: 182, auto: 74, stamp: 96, high: 90, medium: 51, low: 32 };
+  const RATES = { photos: 182, auto: 77, stamp: 97, high: 92, medium: 53, low: 35 };
 
   let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
@@ -123,6 +123,8 @@
   const cure = $derived([tooSmall ? 'closer' : '', tooSmall && tilted ? 'and' : '', tilted || !flaw ? 'from straight above' : '', blurry || !flaw ? 'with the cuts in focus' : ''].filter(Boolean).join(' '));
   const retakeFirst = $derived(!confirmedBy && ((tier === 'low' && !twoReadings) || (flaw !== '' && tier !== 'high') || (chosen !== null && againstEdge(chosen))));
   const sideFirst = $derived((tier === 'likely' || twoReadings) && shots.length < 2 && !retakeFirst);
+  /** The reading as it lies in the photo: the second one may lie elsewhere. */
+  const drawn = $derived(usingAlt && chosen?.alt ? { ...chosen, ...chosen.alt, codes: chosen.altCodes! } : chosen!);
   const otherReading = $derived(chosen ? (usingAlt ? chosen.codes : (chosen.altCodes ?? [])) : []);
 
   function switchReading() {
@@ -723,11 +725,11 @@
 
         {#if evidence === 'photo'}
           {#key file}
-            <PhotoView {file} M={readOn!.M} decode={chosen} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
+            <PhotoView {file} M={readOn!.M} decode={drawn} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
               onpick={pickKey} {picking} {pickNote} />
           {/key}
         {:else}
-          {#key result}<GaugeStrip crop={readOn!.crop} top={readOn!.top} decode={chosen} {codes} {selected} weak={weakCuts}
+          {#key result}<GaugeStrip crop={readOn!.crop} top={readOn!.top} decode={drawn} {codes} {selected} weak={weakCuts}
             onselect={(i: number) => { selected = i; selectedFrom = 'gauge'; }}
             onpick={(i: number, c: number) => { codes[i] = c; announce = `Cut ${i + 1} set to ${c}`; }} />{/key}
           {#if isNarrow && selectedFrom === 'gauge'}<div class="below-gauge">{@render stepper()}</div>{/if}

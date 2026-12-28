@@ -3,7 +3,7 @@
   // decoded edge drawn over it. Badges number cut positions (1 = nearest the head).
   import { onMount } from 'svelte';
   import { PX, X0, Y1, invertAffine, type Affine } from './geometry';
-  import { profilePoints, type Decode, stationCropX } from './decode';
+  import { profilePoints, type Decode, stationCropX, tipCropX } from './decode';
 
   interface Props {
     file: Blob; M: Affine; decode: Decode | null; codes: number[]; width: number; height: number;
@@ -22,6 +22,7 @@
   let full = $state(false);
   let cssW = $state(0);
   let failed = $state(false);
+  const tip = $derived(decode ? tipCropX(decode) : 3.0);
 
   // Decode the photo only as large as the screen can show: the key window needs about one device px
   // per source px at most, and a full-size decode of a phone photo (50 to 200 MB) can fail on a phone
@@ -30,7 +31,7 @@
     const long = Math.max(width, height);
     const dpr = window.devicePixelRatio || 1;
     const srcPerBh = PX * Math.sqrt(Math.abs(M[0] * M[4] - M[1] * M[3]));
-    const needPerBh = (Math.max(window.innerWidth, 480) * dpr) / ((decode?.xtip ?? 3.0) + 2.75);
+    const needPerBh = (Math.max(window.innerWidth, 480) * dpr) / (tip + 2.75);
     const f = Math.min(1, 4096 / long, Math.max((1.3 * needPerBh) / srcPerBh, 2048 / long));
     const attempt = (scale: number): Promise<ImageBitmap> =>
       createImageBitmap(file, scale < 1
@@ -57,7 +58,7 @@
 
   // Key-frame window in blade-height units: head side to just past the tip.
   const view = $derived.by(() => {
-    const xR = (decode?.xtip ?? 3.0) + 0.35;
+    const xR = tip + 0.35;
     return { xL: -2.4, xR, yB: -1.25, yT: 2.25 };
   });
 
@@ -76,7 +77,7 @@
       ctx.setTransform(dpr * s, 0, 0, dpr * s, 0, 0);
       ctx.drawImage(bitmap, 0, 0, bitmap.width / sxB, bitmap.height / syB);
       // Outline the blade that was read, so a photo of several keys shows which one this is.
-      const xR = (decode?.xtip ?? 3.0) + 0.15;
+      const xR = tip + 0.15;
       const corners = [[-0.2, -0.25], [xR, -0.25], [xR, 1.3], [-0.2, 1.3]].map(([bx, by]) => {
         const u = (bx - X0) * PX - 0.5, v = (Y1 - by) * PX - 0.5;
         return [M[0] * u + M[1] * v + M[2], M[3] * u + M[4] * v + M[5]];
@@ -136,7 +137,7 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     decode.stations.forEach((_, i) => {
-      const x = stationCropX(decode, i);
+      const x = stationCropX(decode, i, codes[i]);
       const root = prof.reduce((best, p) => (Math.abs(p[0] - x) < Math.abs(best[0] - x) ? p : best), prof[0]);
       const [rx, ry] = P(x, root[1]);
       const [bx, by] = P(x, badgeY);

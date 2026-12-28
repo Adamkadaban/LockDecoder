@@ -42,7 +42,7 @@ test('a failed matching worker is not an empty match and a new request can recov
         if (type === 'init') this.onmessage({ data: { type: 'ready', backend: 'test' } });
         else if (type === 'places') this.onmessage({ data: { type: 'result', id, result: [] } });
         else if (response === 'crash') this.onerror({ message: 'worker stopped' });
-        else this.onmessage({ data: response === 'error' ? { id, error: 'failed to match' } : { id, decode: null } });
+        else this.onmessage({ data: response === 'error' ? { id, error: 'failed to match' } : { id, readings: [null, null] } });
       });
     }
     terminate() {}
@@ -58,15 +58,20 @@ test('a failed matching worker is not an empty match and a new request can recov
   assert.deepEqual((await match()).decodes, []);
 });
 
+/** What a matching worker says of a key type: one code and its score, in the edge as traced only. */
+function reading(family, codes, util, stamp = 0, shift = 0) {
+  const view = { h: new Float64Array(768).fill(1), xtip: 3, xsh: 0, H0: 1, usual: !shift, shift, scale: 1 };
+  return [{ family, util, codes: [{ codes, z: util, stamp, behind: 0, at: [1, 0, 0], view }], loose: false, line: [0, 0] }, null];
+}
+
 /** A worker whose readings of each key type are given. */
 function matchWorker(read) {
-  const at = { share: 1, shift: 0, scale: 1, dx: 0, sx: 1, line: [0, 0], behind: 0 };
   return class {
     postMessage({ id, type, family, rough, stamps }) {
       queueMicrotask(() => {
         if (type === 'init') return this.onmessage({ data: { type: 'ready', backend: 'test' } });
-        const r = read[family], stamped = !!stamps?.some((s) => s.digits === r.codes.join('')), stamp = stamped ? 10 : 0;
-        this.onmessage({ data: rough ? { id, err: r.err } : { id, decode: { ...at, ...r, family, stamped, stamp, util: r.util + stamp } } });
+        const r = read[family], stamp = stamps?.some((s) => s.digits === r.codes.join('')) ? 10 : 0;
+        this.onmessage({ data: rough ? { id, errors: [r.err, null] } : { id, readings: reading(family, r.codes, r.util + stamp, stamp) } });
       });
     }
     terminate() {}
@@ -94,6 +99,35 @@ test('a type on the shortlist that a stamp fits does not shut out a likelier one
   await client.ready;
   const [best] = (await client.redecode({ edges: {}, stamp: [{ digits: '436275', conf: 0.99 }] }, Object.keys(read))).decodes;
   assert.equal(best.family, 'AM');
+});
+
+test('digits on the head can name a type that no edge suggested, in every layout that lacks it', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const { stampTypes } = await load(t, '/src/lib/decode.ts');
+  const stamp = [{ digits: '436275', conf: 0.99 }], [found] = reading('SC4', [4, 3, 6, 2, 7, 5], -5, 10);
+  assert.deepEqual(stampTypes(['SC1', 'SC4'], [[], [found]], [], stamp), [['SC4'], []]);
+  class LateWorker {
+    postMessage({ id, type, rough, stamps }) {
+      queueMicrotask(() => this.onmessage({ data: type === 'init' ? { type: 'ready', backend: 'test' } : type === 'places' ? { type: 'result', id, result: [] }
+        : rough ? { id, errors: [9, null] } : { id, readings: [stamps ? found : null, null] } }));
+    }
+    terminate() {}
+  }
+  stubGlobals(t, { Worker: LateWorker, location: new URL('http://localhost/') });
+  const client = new Decoder();
+  await client.ready;
+  assert.equal((await client.redecode({ edges: {}, stamp }, ['SC4', 'Y2'])).decodes[0]?.codes.join(''), '436275');
+});
+
+test('the second reading is drawn where it lies, not where the first does', async (t) => {
+  const { together } = await load(t, '/src/lib/decode.ts');
+  const side = (codes, util, shift) => reading('SC1', codes, util, 0, shift).slice(0, 1);
+  const first = side([2, 5, 1, 6, 4], -3), other = side([3, 6, 2, 7, 5], -3, 0.3);
+  first[0].codes.push({ ...first[0].codes[0], codes: [3, 6, 2, 7, 5], z: -6 });
+  const [d] = together([first, other], { front: true });
+  assert.equal(d.codes.join(''), '36275');
+  assert.equal(d.shift, 0.3);
+  assert.equal(d.alt.shift, 0);
 });
 
 /** The traced edge of a Schlage key in blade heights, its tip farther (k > 0) or nearer than its head. */
@@ -144,26 +178,39 @@ test('a stamped 0 is depth 0 or depth 10 where a type has both', async (t) => {
 });
 
 test('perspective along the blade does not hide the sixth cut of a longer key', async (t) => {
-  const { decodeType, familyById } = await load(t, '/src/lib/decode.ts');
+  const { familyById, readType } = await load(t, '/src/lib/decode.ts');
   const { XS } = await load(t, '/src/lib/geometry.ts');
   const read = (...key) => {
-    const [d] = ['SC1', 'SC4'].map((id) => decodeType(familyById(id), schlageEdge(XS, ...key))).sort((a, b) => b.util - a.util);
-    return `${d.family} ${d.codes.join('')}`;
+    const [d] = ['SC1', 'SC4'].map((id) => readType(familyById(id), schlageEdge(XS, ...key), false)).sort((a, b) => b.util - a.util);
+    return `${d.family} ${d.codes[0].codes.join('')}`;
   };
   assert.equal(read([2, 5, 1, 6, 4, 1], 3.45, 0.03), 'SC4 251641');
   assert.equal(read([2, 5, 1, 6, 4], 3.06, -0.03), 'SC1 25164');
 });
 
+test('a key foreshortened along its blade is read by where the ruler puts the edge', async (t) => {
+  const { decode, stationCropX, tipCropX } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  const code = [2, 5, 1, 6, 4], squeeze = 0.72, flat = schlageEdge(XS, code, 3.06), at = XS.map((x) => x / squeeze);
+  const top = at.map((x) => (x > XS[XS.length - 1] || x < XS[0] ? NaN : flat.top[Math.round((x - XS[0]) * 180)])), seen = [...top.keys()].filter((u) => isFinite(top[u]));
+  const edge = { ...flat, top, bot: top.map((v) => 0 * v) }, ruler = { x: Float64Array.from(seen, (u) => at[u]), y: Float64Array.from(seen, (u) => top[u]) };
+  assert.notEqual(decode(edge, 'SC1')[0].codes.join(''), code.join(''));
+  const [d] = decode({ ...edge, ruler }, 'SC1');
+  assert.equal(d.codes.join(''), code.join(''));
+  // Its cuts are drawn where they are in the photo.
+  code.forEach((_, i) => assert.ok(Math.abs(stationCropX(d, i) - ((0.231 + 0.156 * i) / 0.343) * squeeze) < 0.03));
+  assert.ok(Math.abs(tipCropX(d) - 3.06 * squeeze) < 0.05);
+});
+
 test('a second reading is offered only if it is at least half as likely as the first', async (t) => {
   const { altLimits } = await load(t, '/src/lib/decode.ts');
-  const read = (share, altShare) => altLimits([{ share, altShare, altCodes: [1], util: 0 }]);
+  const read = (p, altP) => altLimits([{ p, altP, altCodes: [1] }]);
   assert.equal(read(0.6, 0.35), true);
   assert.equal(read(0.7, 0.3), false);
 });
 
 test('a doubtful reading gives way to a clearly better one elsewhere in the photo', async (t) => {
   const { Decoder } = await loadClient(t);
-  const at = { share: 1, shift: 0, scale: 1, dx: 0, sx: 1, line: [0, 0], codes: [1, 2, 3, 4, 5] };
   const util = { hole: { SC1: -14, KW1: -14 }, neck: { SC1: -12, KW1: -12 }, key: { SC1: -3, KW1: -20 } }, blur = {}, q = { hole: 0.7, neck: 0.7, key: 0.7 };
   let searched = 0;
   class PlaceWorker {
@@ -172,7 +219,7 @@ test('a doubtful reading gives way to a clearly better one elsewhere in the phot
         if (type === 'init') this.onmessage({ data: { type: 'ready', backend: 'test' } });
         else if (type === 'places') { searched++; this.onmessage({ data: { type: 'result', id, result: ['hole', 'neck', 'key'].map((name) => ({ pts: [[name]], q: q[name] })) } }); }
         else if (type === 'place') this.onmessage({ data: { type: 'result', id, result: { edges: { place: pts[0][0], blur: blur[pts[0][0]] }, stamp: [] } } });
-        else this.onmessage({ data: rough ? { id, err: 0.01 } : { id, decode: { ...at, family, util: util[edges.place][family] } } });
+        else this.onmessage({ data: rough ? { id, errors: [0.01, null] } : { id, readings: reading(family, [1, 2, 3, 4, 5], util[edges.place][family]) } });
       });
     }
     terminate() {}

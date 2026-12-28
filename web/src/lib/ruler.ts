@@ -30,7 +30,7 @@ function seenCells(top: Float64Array, bot: Float64Array): Float64Array {
 const basis = (x: number, y: number) => [1, x - 1.4, y - 0.5, (x - 1.4) * (y - 0.5), (x - 1.4) ** 2];
 
 /** Solves the small symmetric system A m = b in place. */
-function solve(A: number[][], b: number[]): number[] {
+export function solve(A: number[][], b: number[]): number[] {
   const n = b.length;
   for (let i = 0; i < n; i++) {
     let p = i;

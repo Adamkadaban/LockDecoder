@@ -47,10 +47,13 @@ def one(a):
     z = np.load(path, allow_pickle=True)
     family = (str(z["family"]) if "family" in z else "") or "SC1"
     R = D.decode(**cached(z), fixed=family if given else None, table=True)
-    types = {r["family"]: r["table"] for r in R}
-    if family not in types and not given:  # not on the shortlist: still needed to learn codes from
-        types.update({r["family"]: (*r["table"], "unlisted") for r in D.decode(**cached(z), fixed=family, table=True)})
-    return dict(name=Path(path).stem, family=family, truth=tuple(int(v) for v in z["truth"]), types=types, front=seen_from_front(z["M"]),
+    types, ruled = layouts = [{r["family"]: r["tables"][i] for r in R if r["tables"][i:] and r["tables"][i]} for i in (0, 1)]
+    if not given and any(family not in t for t in layouts):  # not on a shortlist: still needed to learn codes from
+        for r in D.decode(**cached(z), fixed=family, table=True):
+            for t, table in zip(layouts, r["tables"]):
+                if table and family not in t:
+                    t[family] = *table, "unlisted"
+    return dict(name=Path(path).stem, family=family, truth=tuple(int(v) for v in z["truth"]), types=types, ruled=ruled, front=seen_from_front(z["M"]),
                 blur=float(z["blur"]) if "blur" in z else D.BLUR)
 
 
@@ -127,18 +130,18 @@ def fit_codes(T, centres, l2=0.3, rounds=4):
     return b
 
 
-def read(t, b, centres, given=False):
-    """[(type, code, its share among the type's codes, type features)] of a photo's shortlist, or of its true type."""
+def read(types, front, b, centres, only=None):
+    """[(type, its codes, their shares among them, type features)] of the types a photo was read as in one layout, or of `only`."""
     out = []
-    for fam, (codes, raw, extra, *unlisted) in t["types"].items():
-        if (given and fam != t["family"]) or (unlisted and not given):
+    for fam, (codes, raw, extra, *unlisted) in types.items():
+        if (only and fam != only) or (unlisted and not only):
             continue
-        z = np.dot(K.terms(raw, centres(fam, t["front"])), b)
+        z = np.dot(K.terms(raw, centres(fam, front)), b)
         i = once(codes, z)
         p = np.exp(z[i] - z[i[0]])
         x = extra[i[0]].copy()
         x[0] = z[i[0]]
-        out.append((fam, codes[i[0]], float(1 / p.sum()), x))
+        out.append((fam, [codes[k] for k in i], p / p.sum(), x))
     return out
 
 
@@ -146,24 +149,32 @@ def fit_types(T, b, centres, l2=0.5):
     """T: (photo read without its type, weight)"""
     P = []
     for t, w in T:
-        r = read(t, b, centres)
+        r = read(t["types"], t["front"], b, centres)
         y = [i for i, v in enumerate(r) if v[0] == t["family"]]
         if y:
             P.append((np.array([v[3] for v in r]), y[0], w))
     return maximise(P, np.zeros(len(K.TYPE_FEATURES)), [(0, 1) if one_ else (None, None) if free else (None, 0) for one_, free in zip(TYPE_ONCE, TYPE_FREE)], l2)
 
 
+def first(t, b, bt, centres, only=None):
+    """(type, code, probability) of the first reading: the mean of both layouts, as decode.together has it."""
+    chance, sides = {}, [r for types in (t["types"], t["ruled"]) if (r := read(types, t["front"], b, centres, only))]
+    for r in sides:
+        u = np.array([np.dot(v[3], bt) for v in r])
+        u = np.exp(u - u.max())
+        for (fam, codes, shares, _), w in zip(r, u / u.sum()):
+            for c, q in zip(codes, shares * w / len(sides)):
+                chance[fam, c] = chance.get((fam, c), 0.0) + q
+    (fam, code), p = max(chance.items(), key=lambda v: v[1], default=((None, None), 0.0))
+    return fam, code, float(p)
+
+
 def score(t, b, bt, centres):
     """(exact with the type given, exact without, type right, probability of the first reading: given, without)"""
-    g = read(t, b, centres, given=True)
-    r = read(t["auto"], b, centres)
-    ok = bool(g) and g[0][1] == t["truth"]
-    if not r:
-        return ok, False, False, g[0][2] if g else 0.0, 0.0
-    u = np.array([np.dot(v[3], bt) for v in r])
-    i = int(u.argmax())
     a = t["auto"]
-    return ok, (r[i][0], r[i][1]) == (a["family"], a["truth"]), r[i][0] == a["family"], g[0][2] if g else 0.0, float(r[i][2] / np.exp(u - u[i]).sum())
+    _, code, p = first(t, b, bt, centres, t["family"])
+    fam, auto, q = first(a, b, bt, centres)
+    return code == t["truth"], (fam, auto) == (a["family"], a["truth"]), fam == a["family"], p, q
 
 
 def learn(T, more, clean=()):

@@ -1,5 +1,5 @@
 // Main-thread client for the inference worker.
-import { COMMON, FAMILIES, type Decode, type Edges, SHORTLIST, againstEdge, blurred, familyById, misplaced, probability, shortlist, stampTypes } from './decode';
+import { FAMILIES, type Decode, type Edges, type Reading, againstEdge, blurred, familyById, joined, misplaced, probability, shortlist, stampTypes, together } from './decode';
 import type { Focus, PipelineResult, Place, Reread } from './infer.worker';
 import type { DecodeReply, DecodeRequest } from './decode.worker';
 import type { StampCandidate } from './stamp';
@@ -249,41 +249,47 @@ export class Decoder {
     return Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   }
 
-  /** One request per key type over the pool; replies in the order of `ids`. */
-  private async poolMap(ids: string[], request: (family: string) => Omit<DecodeRequest, 'id'>, onDone: () => void): Promise<DecodeReply[]> {
-    const out: DecodeReply[] = new Array(ids.length);
-    let shared = 0;
+  /** One request per key type over the pool; replies in the order of `ids`. A type in `homes` goes to that worker, which kept its
+   * searches; the others go to any, and are noted there. */
+  private async poolMap(ids: string[], request: (family: string) => Omit<DecodeRequest, 'id'>, onDone: () => void, homes = new Map<string, number>()): Promise<DecodeReply[]> {
+    const out: DecodeReply[] = new Array(ids.length), at = ids.map((_, i) => i), shared = at.filter((i) => !homes.has(ids[i]));
     const run = async (w: number) => {
-      for (let i = shared++; i < ids.length; i = shared++) {
+      const own = at.filter((i) => homes.get(ids[i]) === w);
+      for (let i = own.shift() ?? shared.shift(); i !== undefined; i = own.shift() ?? shared.shift()) {
+        homes.set(ids[i], w);
         out[i] = await this.request(w, request(ids[i]));
         onDone();
       }
     };
-    await Promise.all(Array.from({ length: Math.min(this.poolSize(), ids.length) }, (_, w) => run(w)));
+    await Promise.all(Array.from({ length: this.poolSize() }, (_, w) => run(w)));
     return out;
   }
 
   /** Readings of traced edges, best first: of one key type, or of the likeliest of several or all types. */
   private async match(edges: Edges, family: Choice, stampIn: StampCandidate[] | Promise<StampCandidate[]>): Promise<Decode[]> {
-    // Each worker keeps the coarse searches it ran for this token and reuses them (the results are identical).
+    // Each worker keeps the searches it ran for this token and reuses them (the results are identical).
     const token = this.nextId++, ids = typeof family === 'string' ? [family] : family ?? FAMILIES.map((f) => f.id);
-    let done = 0;
-    const total = ids.length + Math.min(ids.length, SHORTLIST + COMMON.length);
+    const homes = new Map<string, number>();
+    let done = 0, total = 2 * ids.length;
     const tick = () => { done++; for (const l of this.listeners) l({ type: 'matchProgress', p: Math.min(1, done / total) }); };
-    const read = async (which: string[], stamps?: StampCandidate[]) => (await this.poolMap(which, (f) => ({ token, edges, family: f, stamps }), tick))
-      .map((r) => (r as { decode: Decode | null }).decode).filter((r): r is Decode => r !== null).sort((a, b) => b.util - a.util);
-    if (ids.length === 1) return read(ids, await stampIn);
+    // The types to read in each layout of the edge: as traced, and by the ruler.
+    const read = async (lists: string[][], stamps?: StampCandidate[]): Promise<Reading[][]> => {
+      const replies = await this.poolMap([...new Set(lists.flat())], (f) => ({ token, edges, family: f, layouts: lists.map((l) => l.includes(f)), stamps }), tick, homes);
+      return lists.map((_, k) => replies.map((r) => (r as { readings: (Reading | null)[] }).readings[k]).filter((r): r is Reading => r !== null));
+    };
+    if (ids.length === 1) { const stamps = await stampIn; return together(await read([ids, ids], stamps), edges, stamps); }
     let t = performance.now();
-    const rough = (await this.poolMap(ids, (f) => ({ token, edges, family: f, rough: true }), tick)).map((r, i) => ({ id: ids[i], err: (r as { err: number }).err }));
+    const rough = (await this.poolMap(ids, (f) => ({ token, edges, family: f, rough: true }), tick)).map((r) => (r as { errors: [number, number | null] }).errors);
+    const lists = [0, 1].filter((k) => rough.some((e) => e[k] !== null)).map((k) => shortlist(ids.map((id, i) => ({ id, err: rough[i][k]! })), edges));
+    total = ids.length + new Set(lists.flat()).size;
     this.lastPasses = { coarse: performance.now() - t };
     t = performance.now();
-    const rows = await read(shortlist(rough, edges));
+    const rows = together(await read(lists), edges);
     this.lastPasses.full = performance.now() - t;
-    const stamps = rows.length ? await stampIn : [];
+    const stamps = await stampIn;
     if (!stamps.length) return rows;
-    // The digits read on the head came after the edges: once more with them, also for types off the shortlist that they fit.
-    const listed = await read(rows.map((r) => r.family), stamps);
-    const more = (await read(stampTypes(ids, listed, stamps), stamps)).filter((r) => r.stamp > 0);
-    return [...listed, ...more].sort((a, b) => b.util - a.util);
+    // The digits read on the head came after the edges: once more with them, also for types off the shortlists that they fit.
+    const found = await read(lists, stamps), best = together(found, edges, stamps), more = stampTypes(ids, found, best, stamps);
+    return more.some((l) => l.length) ? together(joined(found, await read(more, stamps)), edges, stamps) : best;
   }
 }

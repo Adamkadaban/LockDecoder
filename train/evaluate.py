@@ -91,7 +91,7 @@ def read(P, todo, pool, ahead=12):
         except StopIteration as end:
             r = end.value["results"]
             out[key] = lean(end.value), dict(family=r[0]["family"], codes=[int(c) for c in r[0]["codes"]], p=D.probability(r), tier=D.confidence(r),
-                                             stations=r[0]["stations"], view=r[0]["view"]) if r else None
+                                             **{k: r[0][k] for k in ("stations", "view", "unit", "chart", "beta", "gamma")}) if r else None
     while True:
         while len(busy) < ahead and (job := next(waiting, None)):
             name, photo, family, given = job
@@ -150,12 +150,10 @@ def draw(photo, o, r, family, truth):
             if np.isfinite(y):
                 cv2.circle(crop, tuple(int(v) for v in bh_to_crop(x, y)), 1, (0, 220, 0), -1)
     f = FAMILY[family]
-    shift, scale = r["view"]
-    a, b = D.blade_frame(o["top"], o["bot"])[2]
+    line = D.blade_frame(o["top"], o["bot"])[2]
     for codes, colour in ((r["codes"], (0, 0, 255)), (truth, (255, 120, 0))):
         for x, c in zip(r["stations"], codes):
-            u = shift + scale * x
-            y = a * u + b + scale * f.roots[list(f.codes).index(c)]
+            u, y = D.in_crop(r, line, x, r["beta"] + r["gamma"] * f.roots[list(f.codes).index(c)])
             cv2.line(crop, *[tuple(int(v) for v in bh_to_crop(u + s, y)) for s in (-0.05, 0.05)], colour, 2)
     text = f"{family} {''.join(map(str, truth))} read as {''.join(map(str, r['codes']))}"
     cv2.putText(crop, text, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)

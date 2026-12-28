@@ -13,7 +13,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import letterbox_image, CH, CW, LOC_SIZE, LOC_STRIDE, PX, X0, Y1, crop_affine, letterbox_affine, to_tensor, warp_crop  # noqa
-from decode import FAMILIES, XS, blade_frame, blurred, decode, probability, tilt_from_faces, tip_x  # noqa
+from decode import FAMILIES, XS, blade_frame, blurred, decode, in_crop, probability, tilt_from_faces, tip_x  # noqa
 from keyprofile import blur, edges  # noqa
 from models import Locator, UNet, load_locator, load_reader  # noqa
 
@@ -431,9 +431,9 @@ def draw_result(out, path):
     crop[edge] = (0, 255, 0)
     if out["results"]:
         r = out["results"][0]
-        shift, scale = r["view"]
+        line = blade_frame(out["top"], out["bot"])[2]
         for x, m in zip(r["stations"], r["measured"]):
-            u, v = bh_to_crop(shift + scale * x, scale * m)
+            u, v = bh_to_crop(*in_crop(r, line, x, r["beta"] + r["gamma"] * m))
             cv2.circle(crop, (int(u), int(v)), 4, (0, 0, 255), -1)
         cv2.putText(crop, f"{r['family']} {''.join(map(str, r['codes']))} err={r['err']:.3f}", (8, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
