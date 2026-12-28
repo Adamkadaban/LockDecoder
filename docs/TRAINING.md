@@ -207,6 +207,7 @@ Better rulers can only do so much. On 29 development keys that appear in several
 - *Real photos in its training:* 247 openly licensed ones whose maker is known changed nothing (-0.27 both ways, before the Titan keys and the app's centring were in it). So it has only seen renders.
 - *The mean of two networks*, separate weights for the maker and the length of a blade, or other floors for the probabilities: within 2 photos.
 - *Names of blanks on copies* (KW1, SC1, M1): the text reader finds 15 and all are right, but none of those keys was taken for another type.
+- *More labelled photos for the decoder's numbers*, after the test and by the cuts alone, every photo judged with numbers learned from other sources: with the 257 test photos added to the 298, new offsets, new type weights too, or everything new read 417, 417 and 416 of the 555 with the type given and 405, 407 and 406 without, the released numbers 418 and 406. Weiser and Sargent keys get offsets of their own that way, which change none of their readings. So the released numbers are not fitted too closely to the development photos, and more photos alone do not help. The offsets for Schlage keys come out the same on all 555 (0.24, 0.19 and 0.39).
 
 Where the uncut blade behind the shoulder is measured well, 90% are read right. The misreads are the keys where it is not, most of them because the edge is blurred, and 20 photos in which the shoulder or the whole blade was not found where it is.
 
