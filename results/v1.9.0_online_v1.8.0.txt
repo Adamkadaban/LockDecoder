@@ -1,4 +1,4 @@
-Photos found online and kept out of development, read by the app of v1.8.0, stamped codes included
+The same photos read by the app of v1.8.0
 type   photos sources    automatic type given type right
 AM5        63      39        84.1%      84.1%      98.4%
 SC1        56      30        78.6%      78.6%      98.2%

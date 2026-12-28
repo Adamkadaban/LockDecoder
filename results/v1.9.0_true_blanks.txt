@@ -1,0 +1,23 @@
+Renders of keys with true blanks and their makers' heads, never trained on
+type   photos sources    automatic type given type right
+SC1        48      48        72.9%      72.9%      95.8%
+AM5        45      45        93.3%      95.6%      97.8%
+KW1        41      41       100.0%     100.0%     100.0%
+SC4        21      21        85.7%      95.2%      90.5%
+AM         21      21        95.2%      95.2%     100.0%
+Y1         12      12        41.7%     100.0%      41.7%
+WR5        12      12        50.0%      91.7%      50.0%
+SA         12      12       100.0%     100.0%     100.0%
+AR         12      12        50.0%     100.0%      50.0%
+CR6        12      12        83.3%     100.0%      83.3%
+Y2         12      12        75.0%      91.7%      83.3%
+M1         11      11       100.0%     100.0%     100.0%
+BEST7      11      11        63.6%      72.7%      72.7%
+KW1P        9       9         0.0%     100.0%       0.0%
+WR6         7       7        85.7%      85.7%      85.7%
+SA5         6       6       100.0%     100.0%     100.0%
+KW10        6       6       100.0%     100.0%     100.0%
+all 298 photos, 298 sources: automatic  80.5% (76% to 85%), type given  92.3% (89% to 95%)
+   high confidence: 152 photos, automatic exact in 93%
+   medium confidence: 125 photos, automatic exact in 70%
+   low confidence: 21 photos, automatic exact in 48%
