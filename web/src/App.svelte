@@ -79,7 +79,7 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { photos: 182, auto: 77, stamp: 97, high: 92, medium: 53, low: 35 };
+  const RATES = { auto: 77, stamp: 97, high: 92, medium: 53, low: 35 };
 
   let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
@@ -772,7 +772,6 @@
       <dt class:current={rateRow === 'low'}>Rough estimate</dt><dd class:current={rateRow === 'low'}>{RATES.low}%</dd>
       <dt class="all">Overall</dt><dd class="all">{RATES.auto}%</dd>
     </dl>
-    <p class="muted">Tested on {RATES.photos} photos found online, many of them tilted or blurry.</p>
     <p class="muted">Only decode keys you own.</p>
   </div>
 </dialog>
