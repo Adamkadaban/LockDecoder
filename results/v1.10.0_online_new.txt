@@ -1,0 +1,19 @@
+The 75 photos collected for v1.10.0, read by its app, stamped codes included
+type   photos sources    automatic type given type right
+SC1        21      13        85.7%      85.7%     100.0%
+AM5        17      14        88.2%      94.1%      94.1%
+KW1         9       7        88.9%      88.9%     100.0%
+WR5         8       6        75.0%      87.5%      87.5%
+SC4         6       4        66.7%      66.7%     100.0%
+SA5         4       1        75.0%     100.0%      75.0%
+BEST7       3       2        66.7%      66.7%     100.0%
+SA          3       2        66.7%      66.7%     100.0%
+Y1          2       1       100.0%     100.0%     100.0%
+AR          1       1       100.0%     100.0%     100.0%
+CR6         1       1         0.0%     100.0%       0.0%
+all 75 photos, 47 sources: automatic  81.3% (71% to 91%), type given  86.7% (78% to 95%), type right 94.7%
+   shown as Matches stamp: 32 photos, automatic exact in 29
+   shown as Likely: 22 photos, automatic exact in 21
+   shown as Uncertain: 11 photos, automatic exact in 9
+   shown as Rough estimate: 7 photos, automatic exact in 1
+   shown as Two readings fit: 3 photos, automatic exact in 1

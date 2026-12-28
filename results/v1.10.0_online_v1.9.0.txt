@@ -1,0 +1,23 @@
+Photos found online and kept out of development, read by the app of v1.9.0, stamped codes included
+type   photos sources    automatic type given type right
+AM5        80      53        86.2%      87.5%      96.2%
+SC1        77      43        79.2%      79.2%      98.7%
+KW1        27      21        74.1%      77.8%      92.6%
+SC4        18       9        72.2%      72.2%     100.0%
+WR5        17      12        35.3%      82.4%      35.3%
+SA          8       5        50.0%      75.0%      62.5%
+BEST7       7       6        85.7%      85.7%     100.0%
+AM          5       5       100.0%     100.0%     100.0%
+AR          4       2        50.0%     100.0%      50.0%
+SA5         4       1        75.0%      75.0%      75.0%
+M1          4       3        75.0%      75.0%     100.0%
+Y1          2       1       100.0%     100.0%     100.0%
+LW5         2       1       100.0%     100.0%     100.0%
+CR6         1       1         0.0%     100.0%       0.0%
+LSA5        1       1         0.0%     100.0%       0.0%
+all 257 photos, 145 sources: automatic  76.3% (70% to 82%), type given  82.5% (77% to 88%), type right 90.3%
+   shown as Matches stamp: 103 photos, automatic exact in 97
+   shown as Likely: 57 photos, automatic exact in 54
+   shown as Uncertain: 56 photos, automatic exact in 33
+   shown as Rough estimate: 33 photos, automatic exact in 10
+   shown as Two readings fit: 8 photos, automatic exact in 2

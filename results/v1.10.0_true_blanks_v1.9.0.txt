@@ -1,0 +1,25 @@
+The same renders, read by v1.9.0
+type   photos sources    automatic type given type right
+LW5        16      16        68.8%      87.5%      75.0%
+KW1P       16      16        12.5%     100.0%      12.5%
+KW1        16      16       100.0%     100.0%     100.0%
+SC1        16      16        75.0%      87.5%      87.5%
+AM5        16      16        68.8%      68.8%     100.0%
+Y1         16      16        43.8%      68.8%      62.5%
+WR5        16      16        75.0%      81.2%      75.0%
+SA         16      16        81.2%      87.5%      81.2%
+LW4        16      16        18.8%      75.0%      18.8%
+AR         16      16        37.5%      81.2%      37.5%
+M1         16      16        93.8%      93.8%     100.0%
+BEST7      16      16        56.2%      50.0%      75.0%
+CR6        16      16        43.8%      87.5%      50.0%
+SC4        16      16        50.0%      75.0%      56.2%
+AM         16      16        75.0%      87.5%      81.2%
+KW10       16      16        37.5%      62.5%      43.8%
+Y2         16      16        43.8%      56.2%      68.8%
+WR6        16      16        68.8%      62.5%      87.5%
+SA5        16      16        62.5%      81.2%      75.0%
+all 304 photos, 304 sources: automatic  58.6% (53% to 64%), type given  78.6% (74% to 83%)
+   high confidence: 94 photos, automatic exact in 86%
+   medium confidence: 142 photos, automatic exact in 50%
+   low confidence: 68 photos, automatic exact in 38%
