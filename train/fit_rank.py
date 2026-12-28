@@ -2,16 +2,16 @@
 key type, those that choose the type, and how sure a reading is (decode.certainty).
 
 usage: python fit_rank.py tables OUT.pkl CACHE_DIR... [--given] [--procs N]     measurements of cached edges
-       python fit_rank.py fit GIVEN.pkl[+AUTO.pkl] [WEIGHT:MORE.pkl...] [--clean GIVEN.pkl] [--test GIVEN.pkl[+AUTO.pkl]...]
-                      [--reps N]
+       python fit_rank.py fit GIVEN.pkl[+AUTO.pkl] [WEIGHT:MORE.pkl...] [--test GIVEN.pkl[+AUTO.pkl]...]
+                      [--reps N] [--keep-codes]
 
 `tables` decodes the photos evaluate.py --out kept, with every candidate code, --given only for the true key type.
 A photo is read twice, with its type given and without, because the second look at a badly placed crop depends on the
 reading. `fit` learns codes from the first and types from the second. It reports exact accuracy on photos from sources
 nothing was learned from (eight folds by source, repeated), then the numbers fitted to everything, to be pasted into
-rank.py, decode.py and their mirrors in web/src/lib. Weights of misfits and penalties cannot turn positive. Further sets
-only help to learn codes, scaled by the number before the colon; sets given with --test are only scored. Makers that also
-appear in --clean (KeyNet) get offsets halfway between those photos' and the casual ones' (offsets).
+rank.py, decode.py, pipeline.py and their mirrors rank.ts, decode.ts and client.ts in web/src/lib. Weights of misfits and penalties cannot turn positive. Further sets
+only help to learn codes, scaled by the number before the colon; sets given with --test are only scored. --keep-codes leaves
+what chooses the code within a type as it is in rank.py and learns only the rest.
 """
 import argparse
 import glob
@@ -30,8 +30,9 @@ from pipeline import cached, seen_from_front  # noqa: E402
 
 CODE_FREE = [n.startswith("no ") for n in K.FEATURES]  # weights that may take either sign
 TYPE_FREE = [n in ("code", "more cuts") for n in K.TYPE_FEATURES]
-TYPE_ONCE = [n in ("head", "grooves") for n in K.TYPE_FEATURES]  # log-probabilities count at most once
+TYPE_ONCE = [n in ("head", "blade") for n in K.TYPE_FEATURES]  # a log-probability counts at most once
 MIN_PHOTOS = 8  # per maker, for the rulers' offsets
+PLACE_FIT = 0.684  # what a code's score counts for in all when places in a photo are compared (pipeline.OTHER_FIT)
 
 
 def source(name):
@@ -57,16 +58,9 @@ def one(a):
                 blur=float(z["blur"]) if "blur" in z else D.BLUR)
 
 
-def offsets(T, clean=()):
-    """rank.CENTRES of the photos T. Casual photos read Schlage keys 0.2 to 0.4 steps shallow, KeyNet's, taken flat and
-    from afar, not at all: a maker with `clean` photos gets the mean of both, so that neither kind sits at the edge."""
-    M, C = medians(T), medians(clean)
-    return {m: tuple((a + b) / 2 for a, b in zip(v, C[m])) if m in C else v for m, v in M.items()}
-
-
-def medians(T):
-    """By maker, the median reading of every ruler at the true code (the alignment is chosen by shape alone), for the ruler
-    network by side, pulled towards both sides' where one side has few photos."""
+def offsets(T):
+    """rank.CENTRES of the photos T: by maker, the median reading of every ruler at the true code (the alignment is chosen by
+    shape alone), for the ruler network by side, pulled towards both sides' where one side has few photos."""
     found = {}
     for t in T:
         codes, raw = t["types"].get(t["family"], ([], None))[:2]
@@ -146,13 +140,14 @@ def read(types, front, b, centres, only=None):
 
 
 def fit_types(T, b, centres, l2=0.5):
-    """T: (photo read without its type, weight)"""
+    """T: (photo read without its type, weight). Both layouts of its edge count half."""
     P = []
     for t, w in T:
-        r = read(t["types"], t["front"], b, centres)
-        y = [i for i, v in enumerate(r) if v[0] == t["family"]]
-        if y:
-            P.append((np.array([v[3] for v in r]), y[0], w))
+        sides = [r for types in (t["types"], t["ruled"]) if (r := read(types, t["front"], b, centres))]
+        for r in sides:
+            y = [i for i, v in enumerate(r) if v[0] == t["family"]]
+            if y:
+                P.append((np.array([v[3] for v in r]), y[0], w / len(sides)))
     return maximise(P, np.zeros(len(K.TYPE_FEATURES)), [(0, 1) if one_ else (None, None) if free else (None, 0) for one_, free in zip(TYPE_ONCE, TYPE_FREE)], l2)
 
 
@@ -177,14 +172,14 @@ def score(t, b, bt, centres):
     return code == t["truth"], (fam, auto) == (a["family"], a["truth"]), fam == a["family"], p, q
 
 
-def learn(T, more, clean=()):
-    """Offsets, code weights and type weights from the labelled photos T; `more` only helps with the codes, `clean` with
-    the offsets."""
-    M = offsets([t for t in T if t["w"] == 1], clean)
+def learn(T, more, keep=False):
+    """Offsets, code weights and type weights from the labelled photos T; `more` only helps with the codes. keep: only the
+    type weights, for the offsets and code weights of rank.py."""
+    M = K.CENTRES if keep else offsets([t for t in T if t["w"] == 1])
 
     def centres(fam, front):
         return K.centres(fam[:2], front, M)
-    b = fit_codes(T + more, centres)
+    b = K.WEIGHTS if keep else fit_codes(T + more, centres)
     return M, centres, b, fit_types([(t["auto"], t["w"]) for t in T], b, centres)
 
 
@@ -199,7 +194,7 @@ def fit_certainty(p, blur, ok):
     return minimize(lambda b: -np.log(np.where(ok > 0.5, sure(b, p, blur), 1 - sure(b, p, blur))).sum() + 0.5 * np.dot(b, b), (0.0, 1.0, 0.0)).x
 
 
-def tiers(p, ok, high=0.85, low=0.4, n=40):
+def tiers(p, ok, high=0.85, low=0.4, n=60):
     """Thresholds on the certainty: below the first, fewer than `high` of the next n readings are exact for the first
     time, below the second at most `low`."""
     o = np.argsort(-p)
@@ -219,8 +214,8 @@ def main():
     ap.add_argument("--given", action="store_true")
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--test", nargs="*", default=[])
-    ap.add_argument("--clean", default="", help="tables of photos taken flat and from afar (KeyNet)")
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--keep-codes", action="store_true", help="learn only the choice of type and the certainty")
     ap.add_argument("--uncertain", default="", help="JSON list of photos whose labels are guesses: they count for half")
     a = ap.parse_args()
     if a.mode == "tables":
@@ -243,14 +238,13 @@ def main():
             t["w"], t["g"], t["auto"] = float(w) * (0.5 if t["name"] in doubt else 1.0), path + source(t["name"]), by[t["name"]]
         return T
     first, rest = load(a.paths[0]), [t for p in a.paths[1:] for t in load(p)]
-    clean = load(a.clean) if a.clean else []
     groups = sorted({t["g"] for t in first})
     S = np.zeros((len(first), 5))
     for s in range(a.reps):
         fold = {g: i % 8 for i, g in enumerate(np.random.default_rng(s).permutation(groups))}
         for i in range(8):
             train = [t for t in first if fold[t["g"]] != i]
-            _, centres, b, bt = learn(train, rest, clean)
+            _, centres, b, bt = learn(train, rest, a.keep_codes)
             for j, t in enumerate(first):
                 if fold[t["g"]] == i:
                     S[j] += np.array(score(t, b, bt, centres), float) / a.reps
@@ -266,7 +260,7 @@ def main():
         at[g == i] = sure(fit_certainty(p[g != i], blur[g != i], ok[g != i]), p[g == i], blur[g == i])
     print("certainty, both ways of reading together:")
     hi, lo = tiers(at, ok)
-    M, centres, b, bt = learn(first, rest, clean)
+    M, centres, b, bt = learn(first, rest, a.keep_codes)
     for p in a.test:
         T = load(p)
         R = np.array([score(t, b, bt, centres) for t in T], float)
@@ -279,6 +273,7 @@ def main():
     print("CENTRES = {" + ", ".join(f'"{k}": ({", ".join(f"{x:.2f}" for x in v)})' for k, v in M.items()) + "}")
     print("WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in b) + "])")
     print("TYPE_WEIGHTS = np.array([" + ", ".join(f"{v:.4f}" for v in bt) + "])")
+    print(f"OTHER_FIT = {PLACE_FIT - bt[K.TYPE_FEATURES.index('code')]:.2f}")
 
 
 if __name__ == "__main__":

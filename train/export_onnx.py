@@ -1,7 +1,7 @@
 """Export trained models to ONNX for the browser and check parity with PyTorch.
 
 usage: python export_onnx.py [--locator CKPT] [--reader CKPT] [--ruler CKPT] [--out ../web/public/models] [--fp16 | --int8]
-The head recogniser has its own exporter (head.py export).
+The network that names the key type has its own exporter (keytype.py export).
 """
 import argparse
 from pathlib import Path
@@ -71,21 +71,10 @@ def int8_storage(m):
     return fp16_storage(m)
 
 
-class Ruler(torch.nn.Module):
-    """The ruler with both of its outputs."""
-
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, x):
-        return self.model.both(x)
-
-
-def export(model, shape, path, storage=None, outputs=("output",)):
+def export(model, shape, path, storage=None, output="output"):
     model.eval()
     x = torch.randn(*shape)
-    torch.onnx.export(model, x, str(path), input_names=["input"], output_names=list(outputs), opset_version=18,
+    torch.onnx.export(model, x, str(path), input_names=["input"], output_names=[output], opset_version=18,
                       dynamo=False, do_constant_folding=True)
     m = onnx.load(str(path))
     if storage:
@@ -95,7 +84,7 @@ def export(model, shape, path, storage=None, outputs=("output",)):
     with torch.no_grad():
         ref = model(x)
     got = sess.run(None, {"input": x.numpy()})
-    err = max(np.abs(a.numpy() - b).max() for a, b in zip(ref if isinstance(ref, tuple) else (ref,), got))
+    err = np.abs(ref.numpy() - got[0]).max()
     print(f"{path.name}: {path.stat().st_size / 1e6:.1f} MB, max |torch - onnx| = {err:.2e}")
     return err
 
@@ -116,7 +105,7 @@ def main():
     storage = fp16_storage if args.fp16 else int8_storage if args.int8 else None
     export(load_locator(args.locator), (1, 3, LOC_SIZE, LOC_SIZE), out / "locator.onnx", storage)
     export(load_reader(args.reader), (1, 3, CH, CW), out / "reader.onnx", storage)
-    export(Ruler(calib.load(args.ruler, "cpu")), (1, 3, CH, CW), out / "ruler.onnx", storage, ("votes", "makers"))
+    export(calib.load(args.ruler, "cpu"), (1, 3, CH, CW), out / "ruler.onnx", storage, "votes")
 
 
 if __name__ == "__main__":

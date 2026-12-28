@@ -30,19 +30,19 @@ NEGLIGIBLE = 12.0  # codes that score this much below the best one (a probabilit
 
 FEATURES = ("rest", "search", "perspective", "profile", "contrast", "pattern", "height", "ruler", "no height")
 WEIGHTS = np.array([-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138])
-TYPE_FEATURES = ("code", "tip far", "shoulder", "more cuts", "rare", "head", "grooves", "one side")
-TYPE_WEIGHTS = np.array([0.684, -1.964, -0.002, 0.970, -1.952, 1.000, 0.572, -0.488])
+TYPE_FEATURES = ("code", "tip far", "more cuts", "rare", "head", "blade", "one side")
+TYPE_WEIGHTS = np.array([0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100])
 
 # Steps each ruler reads too deep at the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
 # blade, then for the ruler on a key seen from the back and from the front (tip to the right, cuts up): the grooves
 # of the two faces do not lie exactly where the ruler learned them.
-CENTRES = {"SC": (0.10, 0.09, 0.19), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00)}
+CENTRES = {"SC": (0.23, 0.21, 0.38), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00)}
 CONTRAST = -0.025  # share of a step by which deep cuts read shallower than they are, per step of depth: a median too
 # Copies are sold with plastic, printed and off-brand heads, so no head rules a type out: its probability
 # never counts as less than this.
-HEAD_FLOOR = 0.05
-HEAD_BRANDS = {"Kwikset": 0, "Schlage": 1, "American": 2}  # head.py CLASSES; every other brand is 3
-BRAND = {f["id"]: f["brand"] for f in D.CATALOG}
+LOOKS_FLOOR = 0.02
+LOOKS = ("SC1", "SC4", "KW1", "KW10", "Y1", "Y2", "WR5", "M1", "SA", "AR", "AM", "AM5", "BEST7", "SA5", "WR6", "CR6", "KW1P", "LW4", "LW5")
+SAME_BLANK = {"KW1P": "KW1", "LSA5": "SA5"}  # keys that look alike before they are cut
 RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "LSA5": 3}  # every other type 2
 
 # One cutter leaves the whole edge: its flat (times the catalog's), the slope of its sides (times the
@@ -155,7 +155,7 @@ def stamp_evidence(code, stamps):
     log). `stamps`: [(digits, confidence)], of which the best counts. The whole code of a 5-pin key is worth up to 12, with
     one digit wrong or missing 5 to 7."""
     n, best, code = len(code), 0.0, [v % 10 for v in code]
-    for digits, conf in stamps:
+    for digits, conf, *_ in stamps:
         extra = len(digits) - n
         if len(digits) < 4 or extra > 1:
             continue
@@ -168,6 +168,12 @@ def stamp_evidence(code, stamps):
                     r *= 10 * (1 - wrong) if int(d) == c[at + i] else 10 * wrong / 9
             best = max(best, math.log1p(p / (1 - p) * r))
     return best if best >= STAMP_MIN else 0.0
+
+
+def name_evidence(f, stamps):
+    """How much the makers' names read on the head speak for a type (a log). They come with the stamped digits, as ("", evidence,
+    types that carry the name); web/src/lib/stamp.ts namesIn finds them."""
+    return sum(s[1] for s in stamps if len(s) > 2 and f.id in s[2])
 
 
 def edge_floor(f, best):
@@ -183,7 +189,7 @@ def stamped_codes(f, stamps):
     known, n = {}, f.pins
     for c in f.codes:
         known.setdefault(str(int(c) % 10), []).append(int(c))
-    whole = dict.fromkeys(v for s, _ in stamps if n <= len(s) <= n + 1 for v in ((s, s[::-1]) if len(s) == n else (s[:n], s[-n:])))
+    whole = dict.fromkeys(v for s, *_ in stamps if n <= len(s) <= n + 1 for v in ((s, s[::-1]) if len(s) == n else (s[:n], s[-n:])))
     return [c for s in whole for c in itertools.product(*(known.get(d, ()) for d in s))]
 
 
@@ -196,6 +202,12 @@ def terms(raw, centres):
     d = raw[:, 6:] - centres
     out = np.isnan(d)
     return np.c_[raw[:, :6], np.where(out, 0.0, soft(np.where(out, 0.0, d), 0.4)), out[:, 0]]
+
+
+def step_at(f, view, p):
+    """Where the shoulder on the bitting side was traced, in the type's own frame, for blanks on which it can lie ahead."""
+    x = view.step - p[1]
+    return x / max(p[0] - p[2] * x, 0.1) if f.ahead else 0.0
 
 
 def measurements(f, view, seen):
@@ -220,7 +232,7 @@ def measurements(f, view, seen):
         r = f.roots[[index[v] for v in c]].astype(float)
         # The uncut blade behind the shoulder: where even the first cut's side has run out.
         side = (r[:, None] + np.maximum(np.abs(xt[None] - st[:, None]) - f.flat / 2, 0) * f.slope).min(0)
-        free = (side > 1.03) & (xt < st[0]) & (xt > 0.05)
+        free = (side > 1.03) & (xt < st[0]) & (xt > max(step_at(f, view, p), 0.0) + 0.05)
         top = np.median(act[free]) if free.sum() >= 5 else np.nan
         x = (np.arange(f.pins) / (f.pins - 1) * 2 - 1)[g]
         m, r_ = m[g], r[g]
@@ -265,6 +277,23 @@ def ruler_depths(f, codes, X, Y):
     return np.clip(m[at], -6, 6), spread[at]
 
 
+def depths_beside(f, codes, views, at, heights):
+    """The same for types whose cuts are placed from the tip, which the ruler does not place: from the height it gives the edge
+    (decode.across) where each code's alignment has the cuts. nan where the edge does not show them all."""
+    w, seen, out = max(f.flat / 2, 0.03), {}, np.full((2, len(codes)), np.nan)
+    index = {int(c): i for i, c in enumerate(f.codes)}
+    for n, (code, v, p) in enumerate(zip(codes, views, at)):
+        if (id(v), p) not in seen:
+            D._xsh = v.xsh
+            y = [heights[(np.abs(D.XS - x) < w) & np.isfinite(heights)] for x in D._station_x(f, *p, v.xtip)]
+            seen[id(v), p] = np.array([np.median(q) if len(q) else np.nan for q in y])
+        e = (seen[id(v), p] - f.roots[[index[int(c)] for c in code]]) / f.increment
+        if np.isfinite(e).all():
+            m = np.median(e)
+            out[:, n] = np.clip(m, -6, 6), np.sqrt(np.mean((e - m) ** 2))
+    return out
+
+
 def centres(maker, front, table=None):
     """What to take off the readings of RULERS for a type's maker (its first two letters) and side of the key."""
     height, *ruler = (CENTRES if table is None else table).get(maker, (0.0, 0.0, 0.0))
@@ -275,7 +304,7 @@ def codes(f, views, ruler=None, front=True, every=False, stamps=()):
     """The candidate codes of one type over all `views` [(view, seen)], best first: a list of dicts with code, score z,
     view, alignment, measurements, the evidence of a stamped code, and how far the edge alone puts it behind the best code.
     A code comes back once for every view it was seen in; its first entry counts. `ruler`: key coordinates (X, Y) of the
-    traced edge. `front`: the side of the key in the photo. `every`: also the codes that have no chance (fit_rank.py).
+    traced edge, or decode.across() for types whose cuts are placed from the tip. `front`: the side of the key in the photo. `every`: also the codes that have no chance (fit_rank.py).
     `stamps`: digits read on the head (stamp_evidence); they are candidates themselves."""
     C, P, V, F, misfit = [], [], [], [], []
 
@@ -299,10 +328,10 @@ def codes(f, views, ruler=None, front=True, every=False, stamps=()):
     if not C:
         return []
     raw = np.concatenate(F)
-    if ruler is not None and f.stop != "tip":
-        d = ruler_depths(f, C, *ruler)
+    if ruler is not None:
+        d = depths_beside(f, C, V, P, ruler) if f.stop == "tip" else ruler_depths(f, C, *ruler)
         if d is not None:
-            raw[:, 7], raw[:, 5] = d[0], soft(d[1], 0.2)
+            raw[:, 7], raw[:, 5] = d[0], np.nan_to_num(soft(d[1], 0.2))
     z = np.dot(terms(raw, centres(f.id[:2], front)), WEIGHTS)  # without the profile's misfit, which can only lower it
     stamp = np.array([stamp_evidence(c, stamps) for c in C]) if stamps else np.zeros(len(C))
     best, out = -np.inf, []
@@ -320,12 +349,28 @@ def codes(f, views, ruler=None, front=True, every=False, stamps=()):
     return [dict(code=C[i], z=float(z[i]), stamp=float(stamp[i]), behind=float(behind[i]), view=V[i], at=P[i], raw=raw[i]) for i in out]
 
 
-def maker(f, p):
-    """Log-probability of a type's maker in p (head.py CLASSES order), relative to the likeliest maker's."""
+def blank(k):
+    """The type whose blank a type is cut on."""
+    return SAME_BLANK.get(k, k)
+
+
+def maker(k):
+    """Whose head keys of a type have: its first letters."""
+    return blank(k)[: 1 if k[0] == "Y" else 2]
+
+
+def looks(f, p):
+    """Log-probabilities of a type's maker by the looks of the key's head, and of its blank by those of the blade (p: keytype.py,
+    both in the order of LOOKS), each relative to the likeliest one's."""
     if p is None:
-        return 0.0
-    q = np.log(np.clip(p, HEAD_FLOOR, 1))
-    return float(q[HEAD_BRANDS.get(BRAND[f.id], 3)] - q.max())
+        return 0.0, 0.0
+    out = []
+    for row, group in zip(p, (maker, blank)):
+        q = {}
+        for k, v in zip(LOOKS, row):
+            q[group(k)] = q.get(group(k), 0.0) + float(v)
+        out.append(math.log(max(q[group(f.id)], LOOKS_FLOOR) / max(*q.values(), LOOKS_FLOOR)))
+    return tuple(out)
 
 
 def one_side(f, best):
@@ -343,14 +388,12 @@ def one_side(f, best):
     return 10 * max(0.0, 1.0 - float(r[-1])) * float(np.clip(1 - (y.max() - y[0]) / 0.03, 0, 1))
 
 
-def type_features(f, best, head=None, grooves=None):
-    """TYPE_FEATURES of a type's best code. `head`, `grooves`: probabilities of the maker (head.py CLASSES order)."""
+def type_features(f, best, seen=None):
+    """TYPE_FEATURES of a type's best code. `seen`: how likely each type is by the looks of the head and of the blade (keytype.py)."""
     v, (sx, dx, k) = best["view"], best["at"]
-    far = off = 0.0
-    if f.stop != "tip":
-        off = (dx - v.xsh) / sx
-        if np.isfinite(v.xtip):  # the blade's length as it is, not as perspective shows it
-            tip = v.xtip - dx
-            far = tip / max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail)
-    return np.array([best["z"] - best["stamp"], soft(max(far, 0), 0.2), soft(off, 0.05), max(0, f.pins - 5), RARE.get(f.id, 2), maker(f, head), maker(f, grooves),
+    far = 0.0
+    if f.stop != "tip" and np.isfinite(v.xtip):  # the blade's length as it is, not as perspective shows it
+        tip = v.xtip - dx
+        far = tip / max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail)
+    return np.array([best["z"] - best["stamp"], soft(max(far, 0), 0.2), max(0, f.pins - 5), RARE.get(f.id, 2), *looks(f, seen),
                      0.0 if f.stop == "tip" else one_side(f, best)])

@@ -2,7 +2,7 @@
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
 import { type DpResult, type Seen, TOPS, TOP_PRIOR, dpCoarse, dpSearch, dpTry, setACenter, setNoPlateau } from './dp';
-import { type Candidate, type Row, STAMP_AGREES, makerScore, measureCodes, rankCodes, stampedCodes, typeScore } from './rank';
+import { type Candidate, type Row, STAMP_AGREES, looksScores, measureCodes, nameEvidence, rankCodes, stampedCodes, typeScore } from './rank';
 import { solve } from './ruler';
 import type { StampCandidate } from './stamp';
 
@@ -12,6 +12,7 @@ export interface Family {
   slope: number; flat: number; status: string; increment: number;
   tail: number; // nominal last-cut-to-tip distance (bh), shoulder-stop families; NaN otherwise
   thick: number; // blank thickness / blade height, for the tilt implied by the far-face offset
+  ahead: number; // how much nearer the tip the shoulder on the bitting side can lie than where the cuts are measured from (bh)
 }
 
 /** The traced edge under one assumption about where the key sits: heights h above the blade's back over x
@@ -23,19 +24,23 @@ export interface View {
   H0: number; // crop units per unit of h in the usual view, 1 from the tip
   usual: boolean;
   shift: number; scale: number; // crop x of the view's origin, crop units per unit of its x
+  step: number; // the shoulder as traced on the bitting side, which on some blanks is not where xsh is
   chart?: number[][]; // the ruler's view: where its points lie in the crop (onChart)
 }
 
 /** What a type scores in one layout of the edge: against the other types, and its codes, each once, best first. */
 export interface Reading { family: string; util: number; codes: Candidate[]; loose: boolean; line: [number, number] }
 
+/** Key coordinates of a traced edge, by the ruler (ruler.ts). */
+export interface Ruled { x: Float64Array; y: Float64Array }
+
 /** What decoding needs of a read photo. */
 export interface Edges {
   top: Float64Array; bot: Float64Array; pxPerBh?: number;
   farOffset?: number | null; // how far the far face shows beside the near one (bh)
-  head?: number[] | null; grooves?: number[] | null; // probabilities of the maker: Kwikset, Schlage, American, other
-  tail?: { top: Float64Array; bot: Float64Array } | null; // a crop further along a blade too long for the first
-  ruler?: { x: Float64Array; y: Float64Array } | null; // key coordinates of the traced edge (ruler.ts)
+  looks?: number[][] | null; // how likely each type is by the looks of the head and of the blade (rank.ts LOOKS)
+  ruler?: Ruled | null;
+  tail?: { top: Float64Array; bot: Float64Array; ruler?: Ruled | null } | null; // a crop further along a blade too long for the first
   front: boolean; // the key is seen from the front, with the tip to the right when the cuts are up
   blur?: number; // how blurred the cuts are to the reader (blurOf)
 }
@@ -46,7 +51,7 @@ export interface Decode {
   p: number; // probability of the type and the code
   altCodes?: number[]; altP: number; // the type's runner-up
   alt?: Drawing; // where that lies in the photo, if it is likely enough to be shown
-  util: number; // score of the type, by which places in the photo are compared
+  util: number; fit: number; // score of the type, and of its code alone, by which places in the photo are compared
   sx: number; dx: number; k: number; beta: number; gamma: number; err: number; xtip: number;
   stations: number[]; measured: number[]; margins: number[];
   xsh: number; // the shoulder, in the view's x
@@ -115,6 +120,7 @@ function resFactor(ppb?: number): number {
 const PRIOR: Record<string, number> = { KW1: 0, SC1: 0, KW10: 0.001, SC4: 0.001, WR5: 0.012, WR6: 0.012, Y1: 0.003, M1: 0.003 };
 
 const DEFAULT_THICKNESS = 0.080; // in; typical pin-tumbler blank
+const USUAL_TAIL = 0.20; // in; last cut to tip where the catalog has no blade length
 
 export const FAMILIES: Family[] = (catalog as any).families.map((f: any) => {
   const H = f.blade_h;
@@ -122,7 +128,7 @@ export const FAMILIES: Family[] = (catalog as any).families.map((f: any) => {
   const codes: number[] = [];
   for (let c = lo; c <= hi; c += f.depth_step ?? 1) codes.push(c);
   const last = f.first_cut + (f.pins - 1) * f.spacing;
-  const bladeLen = f.blade_len ?? last + 0.17;
+  const bladeLen = f.blade_len ?? last + USUAL_TAIL;
   return {
     id: f.id, name: f.name, brand: f.brand, pins: f.pins, stop: f.stop,
     // Tip-stop cuts are placed from the notch below the tip; the outline's own end is the nose beyond it.
@@ -131,7 +137,7 @@ export const FAMILIES: Family[] = (catalog as any).families.map((f: any) => {
     macs: f.macs, slope: 1 / Math.tan(((f.angle / 2) * Math.PI) / 180), flat: f.flat / H,
     status: f.status, increment: f.increment / H,
     tail: f.stop === 'shoulder' ? (bladeLen - last) / H : NaN,
-    thick: (f.thickness ?? DEFAULT_THICKNESS) / H,
+    thick: (f.thickness ?? DEFAULT_THICKNESS) / H, ahead: (f.shoulder_ahead ?? 0) / H,
   } as Family;
 });
 
@@ -348,13 +354,13 @@ export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
 }
 
 // Sizes of the key, relative to the crop's, tried from the tip; how many of them are read; how many key types
-// are read in full; and the weight of the maker's log-probabilities in choosing those (decode.py).
+// are read in full; and the weight of the looks of the key in choosing those (decode.py).
 const TIP_SCALES = Array.from({ length: 23 }, (_, i) => 0.58 * (1.42 / 0.58) ** (i / 22));
 const TIP_VIEWS = 2;
 const SHORTLIST = 4, COMMON = ['KW1', 'SC1', 'AM5'];
 /** Read only when asked for, or when a stamped code fits them: they look like a commoner type. */
 const CLONES = ['LSA5'];
-const COARSE_MAKER = 0.004;
+const COARSE_LOOKS = 0.004;
 
 /** Set the search up for one key type: tilt, which the ruler has taken out of its view, and how precisely the blade height
  * ties the depth scale. */
@@ -373,8 +379,16 @@ const RULER_AT: [number, number, number][] = [-0.02, 0, 0.02].flatMap((k) => [0.
 /** The terms in which a point of the ruler's view gives its place in the crop. */
 const onChart = (x: number, h: number) => [1, x - 1.4, h - 0.8, (x - 1.4) ** 2, (x - 1.4) * (h - 0.8)];
 
-/** The edge laid out by the ruler, or null if it shows too little (decode.py _ruler_view). */
-function rulerView(e: Edges): View | null {
+/** The height the ruler gives the traced edge in every column of the crop, or null. */
+function across(top: Float64Array, ruler: Ruled | null | undefined): Float64Array | null {
+  const out = new Float64Array(CW).fill(NaN);
+  let n = 0;
+  for (let u = 0; u < CW; u++) if (isFinite(top[u])) out[u] = ruler?.y[n++] ?? NaN;
+  return ruler && n === ruler.y.length ? out : null;
+}
+
+/** The edge laid out by the ruler, or null if it shows too little (decode.py _ruler_view). `xsh`: the shoulder as traced. */
+function rulerView(e: Edges, xsh: number): View | null {
   const at: number[] = [];
   for (let u = 0; u < CW; u++) if (isFinite(e.top[u])) at.push(u);
   if (!e.ruler || at.length !== e.ruler.x.length) return null;
@@ -405,7 +419,10 @@ function rulerView(e: Edges): View | null {
     }
     return solve(A, b);
   });
-  return { h: edge, xtip: tip, xsh: 0, H0: 1, usual: false, shift, scale, chart };
+  let i = 0;
+  while (i < n - 2 && XS[cols[i + 1]] < xsh) i++;
+  const [a, b] = [XS[cols[i]], XS[cols[i + 1]]], step = x[i] + (x[i + 1] - x[i]) * Math.min(Math.max((xsh - a) / (b - a), 0), 1);
+  return { h: edge, xtip: tip, xsh: 0, H0: 1, usual: false, shift, scale, step, chart };
 }
 
 interface First { view: View; line: [number, number]; H0: number; loose: boolean; coarse: DpResult[] }
@@ -419,7 +436,7 @@ export class Store {
 /** A type's usual view and its coarse search; `byRuler`: in the ruler's view. That does not see the crop on which types whose
  * cuts are placed from the tip are read, so these are read as traced there too. */
 function first(f: Family, e: Edges, store: Store, byRuler = false): First | null {
-  if (store.view === undefined) store.view = rulerView(e);
+  if (store.view === undefined) { const bh = bladeHeights(e.top, e.bot); store.view = bh && rulerView(e, bh.xsh); }
   if (byRuler && f.stop === 'tip') byRuler = false;
   const kept = byRuler ? store.ruled : store.traced, had = kept.get(f.id);
   if (had !== undefined) return had;
@@ -431,11 +448,17 @@ function first(f: Family, e: Edges, store: Store, byRuler = false): First | null
       out = { view: store.view, line: bh.line, H0: bh.H0, loose: false, coarse: dpTry(f, store.view.h, store.view.xtip, 0, RULER_AT, GEOM) };
     }
   } else if (bh) {
-    const xtip = tipX(bh.h), view: View = { h: bh.h, xtip, xsh: bh.xsh, H0: bh.H0, usual: true, shift: 0, scale: 1 };
+    const xtip = tipX(bh.h), view: View = { h: bh.h, xtip, xsh: bh.xsh, H0: bh.H0, usual: true, shift: 0, scale: 1, step: bh.xsh };
     if (!(f.stop === 'tip' && isNaN(xtip))) {
       const loose = noPlateau(bh.h, bh.xsh) && plateauCanVanish(f);
       prepare(f, e, loose);
       out = { view, line: bh.line, H0: bh.H0, loose, coarse: dpCoarse(f, bh.h, xtip, bh.xsh, GEOM) };
+      if (f.ahead) { // or the step seen is the one that lies ahead, and the first cut may leave no uncut blade behind it
+        const xsh = bh.xsh - f.ahead;
+        prepare(f, e, true);
+        const coarse = dpCoarse(f, bh.h, xtip, xsh, GEOM);
+        if (coarse.length && !(out.coarse[0]?.err <= coarse[0].err)) out = { ...out, view: { ...view, xsh }, loose: true, coarse };
+      }
     }
   }
   kept.set(f.id, out);
@@ -459,7 +482,7 @@ function tipViews(f: Family, e: Edges, a: First): { view: View; coarse: DpResult
   for (const q of TIP_SCALES) {
     const shift = xt - q * length;
     if (shift < XS[0] - 0.55 * q || shift > 1.7) continue;
-    const view: View = { h: reframe(y, shift, 1 / q), xtip: (xt - shift) / q, xsh: (a.view.xsh - shift) / q, H0: 1, usual: false, shift, scale: q };
+    const view: View = { h: reframe(y, shift, 1 / q), xtip: (xt - shift) / q, xsh: (a.view.step - shift) / q, H0: 1, usual: false, shift, scale: q, step: (a.view.step - shift) / q };
     const coarse = dpTry(f, view.h, view.xtip, 0, al, GEOM);
     if (coarse.length) found.push({ q, view, coarse });
   }
@@ -479,29 +502,31 @@ export function coarseErrors(f: Family, e: Edges, store = new Store()): [number,
   return [traced, store.view ? first(f, e, store, true)?.coarse[0]?.err ?? 9 : null];
 }
 
-/** The types worth reading in full, by coarse error, how common they are, and the maker the head and grooves point to. */
+/** The types worth reading in full, by coarse error, how common they are, and the looks of the key. */
 export function shortlist(errors: { id: string; err: number }[], e: Edges): string[] {
   const ranked = errors.filter((r) => !CLONES.includes(r.id)).map(({ id, err }) => {
     const f = familyById(id)!;
-    return { id, s: err + 0.5 * (PRIOR[id] ?? 0.006) - COARSE_MAKER * (makerScore(f, e.head) + makerScore(f, e.grooves)) };
+    return { id, s: err + 0.5 * (PRIOR[id] ?? 0.006) - COARSE_LOOKS * looksScores(f, e.looks).reduce((a, b) => a + b, 0) };
   }).sort((a, b) => a.s - b.s).map((r) => r.id);
   return ranked.filter((id, i) => i < SHORTLIST || COMMON.includes(id));
 }
 
-/** What one key type scores in the edge as traced, or laid out by the ruler. `stamps`: digits read on the head, which are
- * evidence for the codes they agree with. */
+/** What one key type scores in the edge as traced, or laid out by the ruler. `stamps`: digits and names read on the head, which
+ * are evidence for the codes and types they agree with. */
 export function readType(f: Family, e: Edges, byRuler: boolean, stamps: StampCandidate[] = [], store = new Store()): Reading | null {
   const a = first(f, e, store, byRuler);
   if (!a) return null;
   const ruled = !!a.view.chart, key = `${f.id} ${ruled}`;
   prepare(f, e, a.loose, ruled);
+  // The ruler does not place types whose cuts are placed from the tip, but it gives their edge its height.
+  const ruler = f.stop !== 'tip' ? e.ruler ?? null : e.tail ? across(e.tail.top, e.tail.ruler) : across(e.top, e.ruler);
   let had = store.full.get(key);
   if (!had) {
     const views: { view: View; seen: Seen[] }[] = [];
     if (a.coarse.length) views.push({ view: a.view, seen: dpSearch(f, a.view.h, a.view.xtip, a.view.xsh, GEOM, a.coarse, ruled ? 2 : undefined) });
     if (!ruled) for (const t of tipViews(f, e, a)) views.push({ view: t.view, seen: dpSearch(f, t.view.h, t.view.xtip, 0, GEOM, t.coarse, 2) });
     const used = views.filter((v) => v.seen.length);
-    store.full.set(key, (had = { views: used, rows: measureCodes(f, used, e.ruler ?? null, e.front, GEOM) }));
+    store.full.set(key, (had = { views: used, rows: measureCodes(f, used, ruler, e.front, GEOM) }));
   }
   const { views, rows } = had, known = new Set(rows.map((r) => r.codes.join()));
   // Stamped codes the search did not find, each where it fits best among the views and alignments tried.
@@ -512,10 +537,10 @@ export function readType(f: Family, e: Edges, byRuler: boolean, stamps: StampCan
       const err = new Fitter(f, view, at).solve(roots).e;
       if (err < best.err) best = { view, at, err };
     }
-    return measureCodes(f, [{ view: best.view, seen: [{ err: best.err, codes, at: best.at }] }], e.ruler ?? null, e.front, GEOM, codes.join());
+    return measureCodes(f, [{ view: best.view, seen: [{ err: best.err, codes, at: best.at }] }], ruler, e.front, GEOM, codes.join());
   });
   const codes = rankCodes(f, [...rows, ...more], stamps);
-  return codes.length ? { family: f.id, util: typeScore(f, codes[0], e.head, e.grooves, GEOM) + codes[0].stamp, codes, loose: a.loose, line: a.line } : null;
+  return codes.length ? { family: f.id, util: typeScore(f, codes[0], e.looks, GEOM) + codes[0].stamp + nameEvidence(f, stamps), codes, loose: a.loose, line: a.line } : null;
 }
 
 /** A type's readings in the layouts wanted: the edge as traced, and by the ruler. Types read from the tip are the same in both. */
@@ -545,26 +570,27 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
     }
   }
   return [...chance].map(([id, codes]) => {
-    const f = familyById(id)!, [first, next] = [...codes.values()].sort((a, b) => b.p - a.p), { p, c, behind } = first, utils = said.flatMap((l) => l.filter((r) => r.family === id).map((r) => r.util));
+    const f = familyById(id)!, [first, next] = [...codes.values()].sort((a, b) => b.p - a.p), { p, c, behind } = first, read = said.flatMap((l) => l.filter((r) => r.family === id)), mean = (of: (r: Reading) => number) => read.reduce((s, r) => s + of(r), 0) / read.length;
     const draw = ({ c, from }: Chance): Drawing => { prepare(f, e, from.loose, !!c.view.chart); return { line: from.line, ...new Fitter(f, c.view, c.at).describe(c.codes) }; };
     return {
       family: f.id, name: f.name, brand: f.brand, status: f.status, codes: c.codes, p, altCodes: next?.c.codes, altP: next?.p ?? 0,
-      util: utils.reduce((s, u) => s + u, 0) / utils.length, stamp: c.stamp, behind, stamped: behind < STAMP_AGREES && stamps.some((s) => s.digits === digitsOf(c.codes)),
+      util: mean((r) => r.util), fit: mean((r) => r.codes[0].z - r.codes[0].stamp), stamp: c.stamp, behind, stamped: behind < STAMP_AGREES && stamps.some((s) => s.digits === digitsOf(c.codes)),
       blur: e.blur, alt: next && 2 * next.p >= p ? draw(next) : undefined, ...draw(first),
     };
   }).sort((a, b) => b.p - a.p);
 }
 
-/** The types not yet read in each layout whose code the digits read on the head may be, or all but one digit of it if no reading
- * so far (`best`) fits them and its edge. */
+/** The types not yet read in each layout that carry a name read on the head, or whose code the digits there may be, or all but one
+ * digit of it if no reading so far (`best`) fits them and its edge. */
 export function stampTypes(ids: string[], found: Reading[][], best: Decode[], stamps: StampCandidate[]): string[][] {
   const cuts = new Set(stamps.map((s) => s.digits.length)), fits = best.some((r) => r.stamped);
-  const may = ids.filter((id) => { const { pins } = familyById(id)!; return cuts.has(pins) || (!fits && cuts.has(pins - 1)); });
+  const may = ids.filter((id) => { const f = familyById(id)!; return cuts.has(f.pins) || (!fits && cuts.has(f.pins - 1)) || nameEvidence(f, stamps) > 0; });
   return found.map((l) => may.filter((id) => !l.some((r) => r.family === id)));
 }
 
-/** The readings so far with those of `more` that the digits read on the head speak for. */
-export const joined = (found: Reading[][], more: Reading[][]) => found.map((l, k) => [...l, ...more[k].filter((r) => r.codes[0].stamp > 0)]);
+/** The readings so far with those of `more` that the digits or a name read on the head speak for. */
+export const joined = (found: Reading[][], more: Reading[][], stamps: StampCandidate[]) =>
+  found.map((l, k) => [...l, ...more[k].filter((r) => r.codes[0].stamp > 0 || nameEvidence(familyById(r.family)!, stamps) > 0)]);
 
 /** Readings of a traced edge, best first: of every type on a shortlist, or only of type `fixed`. */
 export function decode(e: Edges, fixed?: string, stamps: StampCandidate[] = []): Decode[] {
@@ -576,7 +602,7 @@ export function decode(e: Edges, fixed?: string, stamps: StampCandidate[] = []):
     return which.map((_, k) => all.map((r) => r[k]).filter((r): r is Reading => r !== null));
   };
   const found = read(lists), best = together(found, e, stamps), more = stampTypes(ids, found, best, stamps);
-  return more.some((l) => l.length) ? together(joined(found, read(more)), e, stamps) : best;
+  return more.some((l) => l.length) ? together(joined(found, read(more), stamps), e, stamps) : best;
 }
 
 /** Probability of the first reading, its key type and its code. */
@@ -649,8 +675,8 @@ export type Tier = 'high' | 'medium' | 'low';
 
 // How sure the first reading is follows from its probability and the blur by a logistic model: a blurred edge is traced worse
 // than the fit shows. Set by train/fit_rank.py, and so are the tiers; mirrors decode.py.
-const CERTAINTY = [0.33, 1.04, -1.56], BLUR = 0.019;
-const CONF_HIGH = 0.9;
+const CERTAINTY = [0.18, 1.20, -1.65], BLUR = 0.019;
+const CONF_HIGH = 0.88;
 const CONF_MEDIUM = 0.53;
 
 /** How much more blurred than usual the cuts are (a log). */

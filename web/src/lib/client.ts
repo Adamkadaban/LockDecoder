@@ -9,8 +9,9 @@ type Listener = (msg: any) => void;
 // A reading less likely than DOUBT may come from the wrong place: overlapping keys, a padlock's shackle, a box's edge. The
 // photo's other places that look like a blade are then read as well, and the one that scores best is taken if it leads by
 // OTHER_LEAD (a log-probability). A place scores what its reading does, less OTHER_BLUR for every unit its edge is blurred, plus
-// OTHER_LIKE times how much it looks like a blade (train/pipeline.py steps).
-const DOUBT = 0.6, OTHER_LEAD = 3, OTHER_BLUR = 2, OTHER_LIKE = 6;
+// OTHER_LIKE times how much it looks like a blade; how well its code fits counts for OTHER_FIT more than between types
+// (train/pipeline.py steps).
+const DOUBT = 0.6, OTHER_LEAD = 3, OTHER_BLUR = 2, OTHER_LIKE = 6, OTHER_FIT = 0.53;
 
 /** Which key types to consider: one, several (a brand's), or all. */
 export type Choice = string | string[] | undefined;
@@ -172,7 +173,7 @@ export class Decoder {
     const [d] = res.decodes;
     if (d && (d.stamped || (probability(res.decodes) >= DOUBT && !againstEdge(d)))) return res;
     for (const l of this.listeners) l({ type: 'stage', name: 'others' });
-    const worth = (r: PipelineResult, q: number) => (r.decodes.length ? r.decodes[0].util - OTHER_BLUR * Math.max(blurred(r.edges.blur), 0) + OTHER_LIKE * q : -Infinity);
+    const worth = ({ decodes: [d], edges }: PipelineResult, q: number) => (d ? d.util + OTHER_FIT * d.fit - OTHER_BLUR * Math.max(blurred(edges.blur), 0) + OTHER_LIKE * q : -Infinity);
     const places = await this.ask<Place[]>({ type: 'places', photo: res.photo });
     const here = places.find((p) => p.pts.join() === res.landmarks.join()) ?? places[0];
     let best = res, score = here ? worth(res, here.q) + OTHER_LEAD : Infinity;
@@ -288,8 +289,8 @@ export class Decoder {
     this.lastPasses.full = performance.now() - t;
     const stamps = await stampIn;
     if (!stamps.length) return rows;
-    // The digits read on the head came after the edges: once more with them, also for types off the shortlists that they fit.
+    // The text on the head came after the edges: once more with it, also for types off the shortlists that it speaks for.
     const found = await read(lists, stamps), best = together(found, edges, stamps), more = stampTypes(ids, found, best, stamps);
-    return more.some((l) => l.length) ? together(joined(found, await read(more, stamps)), edges, stamps) : best;
+    return more.some((l) => l.length) ? together(joined(found, await read(more, stamps), stamps), edges, stamps) : best;
   }
 }

@@ -21,7 +21,7 @@ try {
   for (const c of py) {
     const t = ts.get(c.name), one = (r) => (r ? r[0] + ' ' + r[1].join('') : '-');
     ms += t.ms_auto;
-    if (c.py_auto[0] && t.auto[0]) util = Math.max(util, Math.abs(c.py_auto[0][2] - t.auto[0][2]));
+    if (c.py_auto[0] && t.auto[0]) util = Math.max(util, ...[2, 3].map((i) => Math.abs(c.py_auto[0][i] - t.auto[0][i])));
     const ok = one(c.py_auto[0]) === one(t.auto[0]) && JSON.stringify(c.py_given ?? null) === JSON.stringify(t.given ?? null)
       && JSON.stringify(c.py_alt ?? null) === JSON.stringify(t.alt ?? null) && c.py_tier === t.tier && c.py_stamped.join() === t.stamped.join() && Math.abs(c.py_p - t.p) < 0.01
       && far(c.py_stations, t.stations) < 1e-6 && far(c.py_margins, t.margins) < 1e-4;

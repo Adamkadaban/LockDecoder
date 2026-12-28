@@ -1,7 +1,7 @@
 """Decode a measured blade profile against the spec catalog (1D render-and-compare)."""
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -29,9 +29,11 @@ class Fam:
     increment: float  # bh
     tail: float = float("nan")  # nominal last-cut-to-tip distance (bh), shoulder-stop families
     thick: float = 0.24  # blank thickness / blade height, for the tilt implied by the far-face offset
+    ahead: float = 0.0  # how much nearer the tip the shoulder on the bitting side can lie than where the cuts are measured from (bh)
 
 
 DEFAULT_THICKNESS = 0.080  # in; typical pin-tumbler blank
+USUAL_TAIL = 0.20  # in; last cut to tip where the catalog has no blade length, as on most blanks it has one for
 
 
 def load_families():
@@ -42,13 +44,13 @@ def load_families():
         codes = np.arange(lo, hi + 1, f.get("depth_step", 1))
         roots = (f["root0"] - (codes - lo) * f["increment"]) / H
         last = f["first_cut"] + (f["pins"] - 1) * f["spacing"]
-        blade_len = f.get("blade_len") or (last + 0.17)
+        blade_len = f.get("blade_len") or (last + USUAL_TAIL)
         # Tip-stop cuts are placed from the notch below the tip; the outline's own end is the nose beyond it.
         first = f["first_cut"] + f.get("nose", 0.0)
         out.append(Fam(f["id"], f["name"], f["pins"], f["stop"], first / H, f["spacing"] / H, codes, roots,
                        f["macs"], 1.0 / math.tan(math.radians(f["angle"] / 2)), f["flat"] / H, f["status"],
                        f["increment"] / H, (blade_len - last) / H if f["stop"] == "shoulder" else float("nan"),
-                       f.get("thickness", DEFAULT_THICKNESS) / H))
+                       f.get("thickness", DEFAULT_THICKNESS) / H, f.get("shoulder_ahead", 0.0) / H))
     return out
 
 
@@ -360,6 +362,7 @@ class View:
     usual: bool
     shift: float = 0.0    # crop x of the view's origin
     scale: float = 1.0    # crop units per unit of x
+    step: float = 0.0     # the shoulder as traced on the bitting side, which on some blanks is not where xsh is
     chart: np.ndarray = None  # the ruler's view: where its points lie in the crop (on_chart)
 
 
@@ -368,7 +371,7 @@ TIP_VIEWS = 2      # of them read, those that fit best
 # Key types read in full: those that fit best in a quick search, and always the most common ones.
 SHORTLIST, COMMON = 4, ("KW1", "SC1", "AM5")
 CLONES = ("LSA5",)  # read only when asked for, or when a stamped code fits them: they look like a commoner type
-COARSE_MAKER = 0.004  # weight of the maker's log-probabilities against the fit error (blade heights) in that choice
+COARSE_LOOKS = 0.004  # weight of the log-probabilities by the looks of the key against the fit error (blade heights) in that choice
 
 
 def _prepare(f, px_per_bh, far_offset, loose):
@@ -389,7 +392,7 @@ def _usual_view(f, frame):
     if f.stop == "tip" and np.isnan(xtip):
         return None
     _xsh = xsh
-    return View(h, xtip, xsh, float(H0), True)
+    return View(h, xtip, xsh, float(H0), True, step=xsh)
 
 
 def _tip_views(f, top, bot, frame):
@@ -414,7 +417,7 @@ def _tip_views(f, top, bot, frame):
         R = sorted(((v[0], *p, v[2], v[3], v[1], 0.0) for p, v in zip(al, P.dp_fits(f, h, xtip, al, *P.DP_COARSE_AB, coarse=True)) if v is not None),
                    key=lambda v: v[0])
         if R:
-            found.append((R[0][0], q, View(h, xtip, (xsh - shift) / q, 1.0, False, float(shift), float(q)), R))
+            found.append((R[0][0], q, View(h, xtip, (xsh - shift) / q, 1.0, False, float(shift), float(q), (xsh - shift) / q), R))
     found.sort(key=lambda v: v[0])
     out = []
     for v in found:
@@ -442,8 +445,18 @@ def in_crop(r, line, x, h):
     return np.array([u, line[0] * u + line[1] + r["unit"] * h])
 
 
-def _ruler_view(top, ruler):
-    """The edge laid out by the ruler, or None if it shows too little."""
+def across(top, ruler):
+    """The height the ruler gives the traced edge in every column of the crop, or None."""
+    at = np.isfinite(top)
+    if ruler is None or at.sum() != len(ruler[1]):
+        return None
+    out = np.full(len(XS), np.nan)
+    out[at] = ruler[1]
+    return out
+
+
+def _ruler_view(top, ruler, xsh):
+    """The edge laid out by the ruler, or None if it shows too little. xsh: the shoulder as traced."""
     at = np.nonzero(np.isfinite(top))[0]
     if ruler is None or len(at) != len(ruler[0]):
         return None
@@ -458,7 +471,7 @@ def _ruler_view(top, ruler):
         edge[(XS > x[i]) & (XS < x[i + 1])] = np.nan
     scale, shift = np.polyfit(x, XS[at], 1)
     chart = np.linalg.lstsq(on_chart(x, h), np.c_[XS[at], top[at]], rcond=None)[0]
-    return View(edge, float(x[tip[-1]]), 0.0, 1.0, False, float(shift), float(scale), chart)
+    return View(edge, float(x[tip[-1]]), 0.0, 1.0, False, float(shift), float(scale), float(np.interp(xsh, XS[at], x)), chart)
 
 
 def together(layouts):
@@ -484,7 +497,8 @@ def together(layouts):
     return sorted(out, key=lambda v: -v[0])
 
 
-def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None, head=None, grooves=None, tail=None, ruler=None, front=True, blur=None, stamps=(), table=False):
+def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None, looks=None, tail=None, tail_ruler=None, ruler=None, front=True, blur=None,
+           stamps=(), table=False):
     """Readings of a traced blade edge, best first: the best code of every key type worth considering, or only of the type
     `fixed`.
 
@@ -492,18 +506,19 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
     go wrong on different photos, so the mean of their probabilities is right more often than either.
 
     far_offset: how far the blade's far face shows beside the near one (tilt_from_faces), blade heights.
-    head, grooves: probabilities of the maker from the key's head (head.py) and from the blade's grooves (calib.py).
+    looks: how likely each type is by the looks of the head and of the blade (keytype.py, both in the order of rank.LOOKS).
     tail: (top, bot) of a crop further along a blade too long for the first one, for types whose cuts are placed from
-    the tip. ruler: key coordinates (X, Y) of the traced edge, by calib.py. front: the key is seen from the front, with
+    the tip. ruler, tail_ruler: key coordinates (X, Y) of the edge traced in each crop, by calib.py. front: the key is seen from the front, with
     the tip to the right when the cuts are up. blur: how blurred the cuts are to the reader (keyprofile.blur), for
-    certainty(). stamps: digits read on the head, [(digits, confidence)] (stamp_ocr.py).
+    certainty(). stamps: digits read on the head, [(digits, confidence)] (stamp_ocr.py), and names (rank.name_evidence).
     table: keep every candidate (fit_rank.py).
     """
     import dpdecode as P
     import rank
     edge = {stop: (t, b, blade_frame(t, b)) for stop, (t, b) in (("shoulder", (top, bot)), ("tip", tail or (top, bot)))}
     fams = [f for f in (families or FAMILIES) if fixed is None or f.id == fixed]
-    ruled = None if edge["shoulder"][2] is None else _ruler_view(top, ruler)
+    ruled = None if edge["shoulder"][2] is None else _ruler_view(top, ruler, edge["shoulder"][2][1])
+    beside = across(top, ruler) if tail is None else across(tail[0], tail_ruler)
     starts, readings, layouts = {}, {}, (False,) if ruled is None else (False, True)
 
     def start(f, by_ruler):
@@ -522,6 +537,13 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
                 loose = no_plateau(view.h, view.xsh) and plateau_can_vanish(f)
                 _prepare(f, px_per_bh, far_offset, loose)
                 found = view, loose, P.dp_coarse(f, view.h, view.xtip, view.xsh)
+                if f.ahead:  # or the step seen is the one that lies ahead, and the first cut may leave no uncut blade behind it
+                    view, loose = replace(view, xsh=view.xsh - f.ahead), True
+                    _prepare(f, px_per_bh, far_offset, loose)
+                    _xsh = view.xsh
+                    fits = P.dp_coarse(f, view.h, view.xtip, view.xsh)
+                    if fits and (not found[2] or fits[0][0] < found[2][0][0]):
+                        found = view, loose, fits
             starts[f.id, by_ruler] = found
         return starts[f.id, by_ruler]
 
@@ -541,48 +563,49 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
             if not by_ruler:
                 t, b, frame = edge[f.stop]
                 views += [(v, P.dp_search(f, v.h, v.xtip, 0.0, c, topn=2)) for v, c in _tip_views(f, t.copy(), b, frame)]
-            every, codes = rank.codes(f, [v for v in views if v[1]], ruler, front, every=table, stamps=stamps), {}
+            every, codes = rank.codes(f, [v for v in views if v[1]], beside if f.stop == "tip" else ruler, front, every=table, stamps=stamps), {}
             for v in every:  # each code once, where it scores best
                 codes.setdefault(v["code"], v)
             codes = list(codes.values())
-            util = float(np.dot(rank.type_features(f, codes[0], head, grooves), rank.TYPE_WEIGHTS)) + codes[0]["stamp"] if codes else 0.0
+            util = float(np.dot(rank.type_features(f, codes[0], looks), rank.TYPE_WEIGHTS)) + codes[0]["stamp"] + rank.name_evidence(f, stamps) if codes else 0.0
             readings[f.id, by_ruler] = (util, codes) if codes else None, every
         return readings[f.id, by_ruler][0]
 
     def shortlist(by_ruler):
         def rough(f):
             c = start(f, by_ruler)[2]
-            return (c[0][0] if c else 9.0) + 0.5 * PRIOR.get(f.id, 0.006) - COARSE_MAKER * (rank.maker(f, head) + rank.maker(f, grooves))
+            return (c[0][0] if c else 9.0) + 0.5 * PRIOR.get(f.id, 0.006) - COARSE_LOOKS * sum(rank.looks(f, looks))
         ranked = sorted((f for f in fams if start(f, by_ruler) is not None and (fixed is not None or f.id not in CLONES)), key=rough)
         return ranked[:SHORTLIST] + [f for f in ranked[SHORTLIST:] if f.id in COMMON]
 
     def candidates(f, by_ruler):
         """Every code of a type considered in one layout: codes, measurements and type features, for fit_rank.py."""
         every = readings[f.id, by_ruler and f.stop != "tip"][1]
-        return [v["code"] for v in every], np.array([v["raw"] for v in every]), np.array([rank.type_features(f, v, head, grooves) for v in every])
+        return [v["code"] for v in every], np.array([v["raw"] for v in every]), np.array([rank.type_features(f, v, looks) for v in every])
 
     def digits_of(code):
         return "".join(str(v % 10) for v in code)
 
-    found, spoken = [{f.id: r for f in shortlist(by) if (r := read(f, by))} for by in layouts], {s for s, _ in stamps}
+    found, spoken = [{f.id: r for f in shortlist(by) if (r := read(f, by))} for by in layouts], {s[0] for s in stamps}
     results = together(found)
     if stamps:
-        # The digits on the head can be the code of a type that did not make a list, or all but one digit of it if no listed type
-        # fits them and its edge.
+        # A name on the head can be that of a type that did not make a list, and the digits its code, or all but one digit of it if
+        # no listed type fits them and its edge.
         cuts = {len(s) for s in spoken}
         fits = any(digits_of(code) in spoken and v["behind"] < rank.STAMP_AGREES for _, _, code, v, _, _ in results)
         for by, rows in zip(layouts, found):
             for f in fams:
-                if f.id not in rows and (f.pins in cuts or not fits and f.pins - 1 in cuts) and start(f, by) is not None and (r := read(f, by)) and r[1][0]["stamp"]:
+                named = rank.name_evidence(f, stamps) > 0
+                if f.id not in rows and (named or f.pins in cuts or not fits and f.pins - 1 in cuts) and start(f, by) is not None and (r := read(f, by)) and (named or r[1][0]["stamp"]):
                     rows[f.id] = r
         results = together(found)
     out = []
     for p, name, code, v, other, other_p in results:
         f, view = next(f for f in fams if f.id == name), v["view"]
         prepare(f, view, start(f, view.chart is not None)[1])
-        scores = [r[name][0] for r in found if name in r]
+        scores, fits = zip(*((r[name][0], r[name][1][0]["z"] - r[name][1][0]["stamp"]) for r in found if name in r))
         r = dict(family=name, name=f.name, status=f.status, codes=list(code), p=float(p), alt_codes=list(other) if other else None, alt_p=float(other_p),
-                 util=float(np.mean(scores)), stamp=v["stamp"], behind=v["behind"], stamped=digits_of(code) in spoken and v["behind"] < rank.STAMP_AGREES,
+                 util=float(np.mean(scores)), fit=float(np.mean(fits)), stamp=v["stamp"], behind=v["behind"], stamped=digits_of(code) in spoken and v["behind"] < rank.STAMP_AGREES,
                  blur=blur, **describe(f, view, code, v["at"]))
         if table:
             r["tables"] = [candidates(f, by) if name in rows else None for by, rows in zip(layouts, found)]
@@ -598,8 +621,8 @@ def probability(results):
 # A blurred edge is traced worse than the fit shows. How sure the first reading is follows from its probability and the blur
 # by a logistic model: (constant, weight of the probability's log-odds, weight of the blur relative to BLUR, a log). Set by
 # fit_rank.py on real photos from sources its weights had not seen, and so are the tiers. Mirrored in web/src/lib/decode.ts.
-CERTAINTY, BLUR = (0.33, 1.04, -1.56), 0.019
-CONF_HIGH = 0.90
+CERTAINTY, BLUR = (0.18, 1.20, -1.65), 0.019
+CONF_HIGH = 0.88
 CONF_MEDIUM = 0.53
 
 

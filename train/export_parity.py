@@ -12,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 import decode as D  # noqa: E402
 from pipeline import cached  # noqa: E402
+from rank import LOOKS  # noqa: E402
 
 
 def plain(a):
@@ -29,19 +30,21 @@ def digits(code, rng):
 def one(p):
     z = np.load(p, allow_pickle=True)
     kw, family = cached(z), str(z["family"])
-    # Caches without the makers' probabilities get made-up ones for every other photo, to exercise them.
+    # Caches without the types' probabilities get made-up ones for every other photo, to exercise them.
     rng = np.random.default_rng(zlib.crc32(Path(p).stem.encode()))
-    for k in ("head", "grooves"):
-        if k not in kw and rng.random() < 0.5:
-            kw[k] = rng.dirichlet([0.5] * 4)
+    if "looks" not in kw and rng.random() < 0.5:
+        kw["looks"] = rng.dirichlet([0.2] * len(LOOKS), 2)
     kw["stamps"] = digits(z["truth"].tolist(), rng)
+    if rng.random() < 0.3:  # and a maker's name on some, not always the key's
+        f = D.FAMILIES[int(rng.integers(len(D.FAMILIES)))].id if rng.random() < 0.5 else family
+        kw["stamps"].append(("", float(rng.uniform(2.6, 5)), [v.id for v in D.FAMILIES if v.id[:2] == f[:2]]))
     auto, given = D.decode(**kw), D.decode(**kw, fixed=family)
     return dict(name=Path(p).stem, family=family, truth=z["truth"].tolist(), px_per_bh=kw["px_per_bh"], far_offset=kw.get("far_offset"),
                 top=plain(kw["top"]), bot=plain(kw["bot"]), tail=[plain(v) for v in kw["tail"]] if "tail" in kw else None,
-                ruler=[v.tolist() for v in kw["ruler"]] if "ruler" in kw else None, front=kw["front"], blur=kw.get("blur"),
-                head=list(map(float, kw["head"])) if "head" in kw else None, grooves=list(map(float, kw["grooves"])) if "grooves" in kw else None,
-                stamps=[dict(digits=s, conf=c) for s, c in kw["stamps"]],
-                py_auto=[[r["family"], r["codes"], r["util"]] for r in auto[:3]], py_given=given[0]["codes"] if given else None,
+                **{k: [v.tolist() for v in kw[k]] if k in kw else None for k in ("ruler", "tail_ruler")}, front=kw["front"], blur=kw.get("blur"),
+                looks=np.asarray(kw["looks"], float).tolist() if "looks" in kw else None,
+                stamps=[dict(zip(("digits", "conf", "types"), s)) for s in kw["stamps"]],
+                py_auto=[[r["family"], r["codes"], r["util"], r["fit"]] for r in auto[:3]], py_given=given[0]["codes"] if given else None,
                 py_alt=given[0]["alt_codes"] if given else None, py_stamped=[bool(r and r[0]["stamped"]) for r in (auto, given)], py_p=D.certainty(auto), py_tier=D.confidence(auto),
                 py_stations=given[0]["stations"] if given else None, py_margins=given[0]["cut_margins"] if given else None)
 

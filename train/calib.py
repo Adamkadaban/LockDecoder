@@ -1,14 +1,12 @@
 """The ruler: where every part of a blade crop sits on the key, in blade heights of the key's specification.
 
-usage: python calib.py train OUT_DIR --data DIR[*REPEAT],... [--keynet DIR] [--steps 16000] [--init CKPT]
-       python calib.py makers OUT_DIR --init CKPT --data DIR,... [--crops 24000]    adds the makers to a checkpoint
+usage: python calib.py OUT_DIR --data DIR[*REPEAT],... [--keynet DIR] [--steps 16000] [--init CKPT]
 
 The decoder reads cut depths against the uncut blade behind the shoulder, which many photos do not show and which
 is easily off by half a depth step. Here a network lets every part of the crop (grooves, shoulder, head, tip, side walls)
 vote on its own place on the key, with a confidence. A smooth map fitted to the votes turns the traced edge into
 cut depths. Trained on renders, whose camera is known, and on KeyNet photos, whose codes are known
-(keynet_outlines.py). To place a groove it has to know the keyway, so small classifiers on its features, trained
-afterwards on renders, also name the maker.
+(keynet_outlines.py).
 
 Mirrored in web/src/lib/ruler.ts.
 """
@@ -30,7 +28,7 @@ from torch.utils.data import DataLoader, Dataset
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import (CH, CW, PX, X0, Y1, crop_affine, degrade, face_mask, label_landmarks, list_samples,  # noqa: E402
-                    edge_bands, is_val, mislabelled, overexpose, photometric, to_tensor, warp_crop, wide_affine)
+                    edge_bands, mislabelled, overexpose, photometric, to_tensor, warp_crop, wide_affine)
 from models import ConvBNAct, Up  # noqa: E402
 
 STRIDE = 8
@@ -67,71 +65,38 @@ class Calibrator(nn.Module):
         nn.init.zeros_(self.head[-1].weight)
         nn.init.zeros_(self.head[-1].bias)
 
-        self.maker = Maker(4 * 256)
-
-    def features(self, x):
-        """Votes (B, 4, GH, GW): offset of the key coordinates (x, y) from the crop's, and the log spread of both; and what
-        the maker is told from (B, 1024)."""
+    def forward(self, x):
+        """Votes (B, 4, GH, GW): offset of the key coordinates (x, y) from the crop's, and the log spread of both."""
         f = self.enc(x)
         t = self.inp(f[3]) + self.pos
         b, c, h, w = t.shape
         t = self.mix(t.flatten(2).transpose(1, 2))
-        g = t.reshape(b, h, w, c)
-        told = torch.cat([t.mean(1), t.amax(1), g[:, :, 3:12].mean((1, 2)), g[:, 3:9, 2:16].amax((1, 2))], 1)
         y = self.up2(self.up3(t.transpose(1, 2).reshape(b, c, h, w), f[2]), f[1])
         o = self.head(y)
-        return torch.cat([o[:, :2], o[:, 2:].clamp(-4, 4)], 1), told
-
-    def forward(self, x):
-        return self.features(x)[0]
-
-    def both(self, x):
-        """Votes and the makers' probabilities (MAKERS)."""
-        out, told = self.features(x)
-        return out, self.maker(told)
-
-
-MAKERS = ("Kwikset", "Schlage", "American", "Master", "BEST", "other")
-
-
-class Maker(nn.Module):
-    """Three small classifiers, averaged."""
-
-    def __init__(self, n, hidden=128):
-        super().__init__()
-        self.register_buffer("mean", torch.zeros(n))
-        self.register_buffer("std", torch.ones(n))
-        self.nets = nn.ModuleList(nn.Sequential(nn.Dropout(0.2), nn.Linear(n, hidden), nn.GELU(), nn.Dropout(0.3), nn.Linear(hidden, len(MAKERS)))
-                                  for _ in range(3))
-
-    def forward(self, told):
-        x = (told - self.mean) / self.std
-        return sum(torch.softmax(net(x), 1) for net in self.nets) / len(self.nets)
+        return torch.cat([o[:, :2], o[:, 2:].clamp(-4, 4)], 1)
 
 
 def load(ckpt, device="cuda"):
     m = Calibrator(pretrained=False)
-    m.load_state_dict(torch.load(ckpt, map_location="cpu"), strict=False)  # checkpoints from before the makers lack them
+    m.load_state_dict(torch.load(ckpt, map_location="cpu"), strict=False)  # that of v1.7.0 also names the maker
     return m.to(device).eval()
 
 
 @torch.no_grad()
 def measure(model, crop, top, bot, x):
-    """The ruler laid on a crop: key coordinates (X, Y) of the traced edge (columns x with a finite `top`), or None, and
-    the probabilities of the maker in head.py's order (Kwikset, Schlage, American, other)."""
+    """The ruler laid on a crop: key coordinates (X, Y) of the traced edge (columns x with a finite `top`), or None."""
     v = np.arange(CH)[:, None]
     near = ((v > (Y1 - top) * PX - 0.5) & (v < (Y1 - bot) * PX - 0.5)).astype(np.float32)
     seen = cv2.resize(cv2.dilate(near, np.ones((25, 25), np.uint8)), (GW, GH), interpolation=cv2.INTER_AREA)
-    device = next(model.parameters()).device
-    with torch.autocast(device.type, dtype=torch.bfloat16):
-        out, makers = model.both(to_tensor(crop)[None].to(device))
-    p = makers[0].float().cpu().numpy()
     g = np.isfinite(top)
     if g.sum() < 100:
-        return None, np.r_[p[:3], p[3:].sum()]
+        return None
+    device = next(model.parameters()).device
+    with torch.autocast(device.type, dtype=torch.bfloat16):
+        out = model(to_tensor(crop)[None].to(device))
     maps = solve(out, torch.from_numpy(seen)[None].to(device), torch.float64)
     xy = apply(maps, torch.from_numpy(x[g])[None].to(device), torch.from_numpy(top[g])[None].to(device))[0]
-    return tuple(xy.cpu().numpy()), np.r_[p[:3], p[3:].sum()]
+    return tuple(xy.cpu().numpy())
 
 
 def solve(out, seen=None, dtype=torch.float32):
@@ -298,71 +263,8 @@ def evaluate(model, loader):
     return dict(median_abs=float(np.median(abs(e))), bias=float(np.median(e)), half_step=float(np.mean(abs(e) < 0.0219)), n=len(e))
 
 
-MAKER_OF = {"KW": 0, "SC": 1, "AM": 2, "M1": 3, "BE": 4}  # by the type's first letters; every other type is 5
-
-
-class MakerCrops(Dataset):
-    """Rendered crops of all key types, placed and degraded as for training, with the maker and the split."""
-
-    def __init__(self, files, length):
-        self.files, self.length = files, length
-
-    def __len__(self):
-        return self.length
-
-    def __getitem__(self, i):
-        rng, r = random.Random(i + 7), np.random.default_rng(i)
-        f = self.files[i % len(self.files)]
-        lab = json.loads(f.read_text())
-        img = cv2.imread(str(f.with_suffix(".jpg")), cv2.IMREAD_COLOR)
-        lm = label_landmarks(lab)
-        j = 0.05 * np.linalg.norm(lm[0] - lm[1]) * rng.random() ** 0.5
-        M = crop_affine(lm[1] + r.normal(0, j, 2), lm[0] + r.normal(0, j, 2), lm[2] + r.normal(0, 3 * j, 2), ortho=True)
-        if rng.random() < 0.4:
-            M = wide_affine(M, rng, 0.7)
-        crop = warp_crop(img, M, target=rng.choice((0.55, 1.2)))
-        if rng.random() < 0.12:
-            crop = overexpose(crop, rng)
-        if rng.random() < 0.35:
-            crop = degrade(crop, rng)
-        return to_tensor(photometric(crop, rng)), MAKER_OF.get((lab.get("family") or lab["spec"]["id"])[:2], 5), int(is_val(int(f.stem)))
-
-
-def train_makers(a, out):
-    """Fit Maker on the frozen ruler's features of rendered crops, every maker equally often."""
-    files = [f for d in a.data.split(",") for f in sorted(Path(d).glob("*.json"))]
-    random.Random(1).shuffle(files)
-    model = load(a.init)
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        F_, Y, V = zip(*[(model.features(x.cuda(non_blocking=True))[1].float().cpu(), y.clone(), v.clone())
-                         for x, y, v in DataLoader(MakerCrops(files, a.crops), 24, num_workers=a.workers)])
-    X, Y, held = torch.cat(F_), torch.cat(Y), torch.cat(V).bool()
-    maker = model.maker.float().cpu()
-    maker.mean, maker.std = X[~held].mean(0), X[~held].std(0) + 1e-3
-    x, y = (X[~held] - maker.mean) / maker.std, Y[~held]
-    each = [torch.nonzero(y == c)[:, 0] for c in range(len(MAKERS))]
-    for seed, net in enumerate(maker.nets):
-        torch.manual_seed(seed)
-        for m in net:
-            if hasattr(m, "reset_parameters"):
-                m.reset_parameters()
-        opt = torch.optim.AdamW(net.train().parameters(), 2e-3, weight_decay=0.05)
-        for _ in range(3000):
-            i = torch.cat([q[torch.randint(len(q), (32,))] for q in each])
-            loss = F.cross_entropy(net(x[i]), y[i], label_smoothing=0.1)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-        net.eval()
-    with torch.no_grad():
-        right = (maker(X[held]).argmax(1) == Y[held]).float().mean()
-    print(f"maker right on {held.sum()} held-out rendered crops: {right:.1%}")
-    torch.save(model.state_dict(), out / "last.pt")
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("mode", choices=("train", "makers"))
     ap.add_argument("out")
     ap.add_argument("--data", required=True)
     ap.add_argument("--keynet", default="")
@@ -370,15 +272,12 @@ def main():
     ap.add_argument("--init", default="")
     ap.add_argument("--encoder", default="convnext_nano.in12k")
     ap.add_argument("--steps", type=int, default=16000)
-    ap.add_argument("--crops", type=int, default=24000, help="makers: rendered crops to learn from")
     ap.add_argument("--bs", type=int, default=20)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    if a.mode == "makers":
-        return train_makers(a, out)
     (out / "config.json").write_text(json.dumps(dict(encoder=a.encoder)))
     files, val = [], []
     for spec in a.data.split(","):
@@ -393,7 +292,7 @@ def main():
         vals["keynet"] = DataLoader(KeyNet(a.keynet, 160, 0, 0.5, False), 16, **kw)
     model = Calibrator(a.encoder).cuda().to(memory_format=torch.channels_last)
     if a.init:
-        model.load_state_dict(torch.load(a.init))
+        model.load_state_dict(torch.load(a.init), strict=False)  # see load
     dec = [p for n, p in model.named_parameters() if not n.startswith("enc.")]
     opt = torch.optim.AdamW([dict(params=model.enc.parameters(), lr=a.lr * 0.4), dict(params=dec, lr=a.lr)], weight_decay=0.03, fused=True)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, s / 500) * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps)))

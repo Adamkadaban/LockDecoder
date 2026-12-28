@@ -1,7 +1,8 @@
-// Stamped-code reader: many factory and precut keys carry their bitting stamped on the head. This
-// finds digit strings on the key head with PP-OCRv4 (Apache-2.0; the models RapidOCR ships), as
-// train/stamp_ocr.py does. They are evidence for the codes they agree with (rank.ts stampEvidence),
-// next to the traced edge, so that a misread or an unrelated number does not override the measurement.
+// Reads the key's head: many factory and precut keys carry their bitting stamped there, and many the
+// maker's name. This finds digit strings and names with PP-OCRv4 (Apache-2.0; the models RapidOCR
+// ships), as train/stamp_ocr.py does. They are evidence for the codes and the types they agree with
+// (rank.ts stampEvidence, nameEvidence), next to the traced edge, so that a misread or an unrelated
+// number does not override the measurement.
 import * as ort from 'onnxruntime-web/webgpu';
 import { type Affine, PX, X0, Y1 } from './geometry';
 import { type RGBAImage, shrink, warpInverse } from './image';
@@ -10,18 +11,25 @@ import { createSession, runSession } from './ortQueue';
 // Head window in blade heights: x from the shoulder (0) toward the bow, y up from the blade back
 // (train/stamp_data.py HX, HY, RES).
 const HX = [-3.7, 0.45], HY = [-1.45, 2.45], RES = 144;
-// Window of the head recogniser (train/head.py HX, HY, RES).
-export const HEAD_VIEW = { x: [-3.3, 0.2], y: [-1.25, 2.25], res: 64 };
+// Windows of the network that names the key type: the head with its neck, and the blade (train/keytype.py ALONG, HY, RES).
+export const KEY_VIEWS = [[-4.7, 0.3], [-0.8, 4.2]].map((x) => ({ x, y: [-1.25, 2.25], res: 64 }));
 // Model indices of the digits in the PP-OCRv4 recogniser's character table (index 0 is the CTC blank).
 const DIGIT: Record<number, string> = { 25: '2', 26: '0', 27: '8', 29: '7', 93: '1', 94: '3', 631: '5', 632: '4', 933: '6', 1109: '9' };
+// And of the letters, A to Z and then a to z.
+const LETTERS = [1221, 3588, 4244, 1220, 4381, 1219, 5128, 425, 3587, 2697, 5193, 3506, 3639, 3589, 4741, 1310, 4731, 5127, 1217, 1381, 4497, 5405, 5033, 5200, 1218, 4136,
+  4544, 3463, 4902, 5171, 3332, 4389, 4548, 3539, 3538, 5493, 4849, 2710, 5233, 4547, 4245, 4545, 2156, 1958, 1033, 3333, 1034, 4922, 3537, 2993, 4546, 3316];
+const LETTER = new Map(LETTERS.map((i, k) => [i, String.fromCharCode(65 + (k % 26))]));
 const DET_THRESH = 0.3, BOX_THRESH = 0.5, UNCLIP = 1.6, TEXT_SCORE = 0.5, DET_MIN_SIDE = 736;
 
 const STAMP_VIEW = { x: HX, y: HY, res: RES };
 
-export interface StampCandidate { digits: string; conf: number }
+/** Digits read on the head and how sure the text reader is of them; or, without digits, the key types that carry a maker's name
+ * found there and how much that speaks for them (nameEvidence). */
+export interface StampCandidate { digits: string; conf: number; types?: string[] }
 
-/** The key head in the canonical frame (blade to the right), never mirrored. */
-export function headCrop(img: RGBAImage, M: Affine, { x: HX, y: HY, res: RES } = STAMP_VIEW): RGBAImage {
+/** A window of the key in the frame of the blade's crop: cuts up, blade to the right, so a key seen from the back is mirrored.
+ * `fill`: grey level beyond the photo, which is mirrored there otherwise. */
+export function keyCrop(img: RGBAImage, M: Affine, { x: HX, y: HY, res: RES }: typeof STAMP_VIEW, fill?: number): RGBAImage {
   const s = PX / RES;
   // head px -> crop px, then crop px -> image px (M).
   const T: Affine = [s, 0, (HX[0] - X0) * PX + 0.5 * s - 0.5, 0, s, (Y1 - HY[1]) * PX + 0.5 * s - 0.5];
@@ -30,16 +38,20 @@ export function headCrop(img: RGBAImage, M: Affine, { x: HX, y: HY, res: RES } =
     M[3] * T[0] + M[4] * T[3], M[3] * T[1] + M[4] * T[4], M[3] * T[2] + M[4] * T[5] + M[5],
   ];
   const w = Math.round((HX[1] - HX[0]) * RES), h = Math.round((HY[1] - HY[0]) * RES);
-  const det = A[0] * A[4] - A[1] * A[3];
   let src = img;
-  const scale = Math.sqrt(Math.abs(det));
+  const scale = Math.sqrt(Math.abs(A[0] * A[4] - A[1] * A[3]));
   if (scale > 1.2) {
     src = shrink(img, 1 / scale);
     const fx = src.width / img.width, fy = src.height / img.height;
     A = [A[0] * fx, A[1] * fx, A[2] * fx, A[3] * fy, A[4] * fy, A[5] * fy];
   }
-  const out = warpInverse(src, A, w, h);
-  if (det < 0) flipRows(out);
+  return warpInverse(src, A, w, h, fill);
+}
+
+/** The key's head with the blade to the right, never mirrored, so that its text can be read. */
+export function headCrop(img: RGBAImage, M: Affine): RGBAImage {
+  const out = keyCrop(img, M, STAMP_VIEW);
+  if (M[0] * M[4] < M[1] * M[3]) flipRows(out);
   return out;
 }
 
@@ -238,10 +250,10 @@ export class StampReader {
   private warm = false;
   get ready() { return this.warm; }
 
-  /** Digit strings of 4 to 7 digits read on the head, highest confidence first. */
+  /** Digit strings of 4 to 7 digits read on the head, highest confidence first, and the makers' names. */
   async read(head: RGBAImage): Promise<StampCandidate[]> {
     const flat = toCanvas(even(head));
-    const found = new Map<string, number>();
+    const found = new Map<string, number>(), texts: string[] = [];
     for (const rot of [0, 90, 180, 270]) {
       const img = resample(flat, head.width, head.height, rot);
       const r = Math.max(1, DET_MIN_SIDE / Math.min(img.width, img.height));
@@ -254,10 +266,11 @@ export class StampReader {
         const line = boxCrop(img, box);
         const text = await this.recognise(line);
         if (!text || text.conf < TEXT_SCORE) continue;
+        texts.push(text.chars);
         for (const run of digitRuns(text.chars)) if (text.conf > (found.get(run) ?? 0)) found.set(run, text.conf);
       }
     }
-    return [...found].map(([digits, conf]) => ({ digits, conf })).sort((a, b) => b.conf - a.conf);
+    return [...[...found].map(([digits, conf]) => ({ digits, conf })).sort((a, b) => b.conf - a.conf), ...namesIn(texts)];
   }
 
   private async recognise(line: RGBAImage): Promise<{ chars: string; conf: number } | null> {
@@ -274,7 +287,7 @@ export class StampReader {
       let bi = 0, bv = -Infinity;
       for (let c = 0; c < C; c++) { const v = p[i * C + c]; if (v > bv) { bv = v; bi = c; } }
       // Spaces (the last class) are dropped, as stamp_ocr.py does; any other character ends a digit run.
-      if (bi !== 0 && bi !== prev) { chars += DIGIT[bi] ?? (bi === C - 1 ? '' : '|'); sum += bv; n++; }
+      if (bi !== 0 && bi !== prev) { chars += DIGIT[bi] ?? LETTER.get(bi) ?? (bi === C - 1 ? '' : '|'); sum += bv; n++; }
       prev = bi;
     }
     return n ? { chars, conf: sum / n } : null;
@@ -283,5 +296,37 @@ export class StampReader {
 
 /** Runs of 4 to 7 digits (re.findall(r"\d{4,7}") on the recognised text; '|' marks other characters). */
 export function digitRuns(text: string): string[] {
-  return text.split('|').flatMap((run) => run.match(/\d{4,7}/g) ?? []);
+  return text.match(/\d{4,7}/g) ?? [];
+}
+
+/** Names on heads and the key types that carry them. */
+const NAMES: Record<string, string[]> = {
+  KWIKSET: ['KW1', 'KW10', 'KW1P'], TITAN: ['KW10'], SCHLAGE: ['SC1', 'SC4'], AMERICAN: ['AM5', 'AM'], MASTER: ['M1'], YALE: ['Y1', 'Y2'], WEISER: ['WR5', 'WR6'], ARROW: ['AR'],
+  SARGENT: ['SA', 'SA5'], CORBIN: ['CR6'], RUSSWIN: ['CR6'], LOCKWOOD: ['LW4', 'LW5'],
+};
+// Digits the reader takes letters for.
+const ALIKE: Record<string, string> = { 0: 'O', 1: 'I', 3: 'E', 4: 'A', 5: 'S', 8: 'B' };
+// Wrong, missing or extra letters per letter up to which a text is a name, if there is little else in it: SCHLIESSTECHNIK is no
+// SCHLAGE. On the development photos all 27 names found so were the key's own maker's, and two of the three found with more were not.
+const NAME_EDITS = 0.3, NAME_EXTRA = 2;
+
+/** The fewest wrong, missing or extra letters that make a part of `text` the name. */
+function edits(name: string, text: string): number {
+  let row = new Array(text.length + 1).fill(0);
+  for (let i = 1; i <= name.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= text.length; j++) next.push(Math.min(row[j - 1] + (name[i - 1] === text[j - 1] ? 0 : 1), row[j] + 1, next[j - 1] + 1));
+    row = next;
+  }
+  return Math.min(...row);
+}
+
+/** The makers' names in the texts read on a head, each as closely as it was read: exactly, it makes its types e^5 times likelier,
+ * with a letter of four wrong e^3. */
+export function namesIn(texts: string[]): StampCandidate[] {
+  const words = texts.map((t) => t.replace(/\d/g, (d) => ALIKE[d] ?? '').replaceAll('|', '').replace(/MASTERKEY/g, '')).filter((t) => t.length > 2);
+  return Object.entries(NAMES).flatMap(([name, types]) => {
+    const off = Math.min(...words.map((w) => (w.includes(name) ? 0 : w.length > name.length + NAME_EXTRA ? 1 : edits(name, w) / name.length)));
+    return off <= NAME_EDITS ? [{ digits: '', conf: 5 - 8 * off, types }] : [];
+  });
 }

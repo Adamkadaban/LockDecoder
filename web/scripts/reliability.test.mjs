@@ -61,7 +61,7 @@ test('a failed matching worker is not an empty match and a new request can recov
 /** What a matching worker says of a key type: one code and its score, in the edge as traced only. */
 function reading(family, codes, util, stamp = 0, shift = 0) {
   const view = { h: new Float64Array(768).fill(1), xtip: 3, xsh: 0, H0: 1, usual: !shift, shift, scale: 1 };
-  return [{ family, util, codes: [{ codes, z: util, stamp, behind: 0, at: [1, 0, 0], view }], loose: false, line: [0, 0] }, null];
+  return [{ family, util, codes: [{ codes, z: stamp, stamp, behind: 0, at: [1, 0, 0], view }], loose: false, line: [0, 0] }, null];
 }
 
 /** A worker whose readings of each key type are given. */
@@ -138,7 +138,7 @@ function schlageEdge(XS, code, length, k = 0) {
     const cuts = code.map((c, i) => (0.335 - 0.015 * c) / 0.343 + Math.max(0, Math.abs(x - (0.231 + 0.156 * i) / 0.343) - 0.045) * 0.839);
     return Math.min(x < 0 ? 1.22 : 1, x < 0 ? 9 : Math.min(...cuts), 0.42 + 1.2 * (length - x)) / (1 + k * x);
   });
-  return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, head: [0.02, 0.94, 0.02, 0.02], front: true };
+  return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, looks: Array(2).fill([0.45, 0.45, ...Array(17).fill(0.1 / 17)]), front: true };
 }
 
 test('digits on the head decide between codes the blade allows, and foreign ones change nothing', async (t) => {
@@ -180,12 +180,14 @@ test('a stamped 0 is depth 0 or depth 10 where a type has both', async (t) => {
 test('perspective along the blade does not hide the sixth cut of a longer key', async (t) => {
   const { familyById, readType } = await load(t, '/src/lib/decode.ts');
   const { XS } = await load(t, '/src/lib/geometry.ts');
-  const read = (...key) => {
-    const [d] = ['SC1', 'SC4'].map((id) => readType(familyById(id), schlageEdge(XS, ...key), false)).sort((a, b) => b.util - a.util);
-    return `${d.family} ${d.codes[0].codes.join('')}`;
+  /** How much better a key fits as one with six cuts than as one with five. */
+  const lead = (...key) => {
+    const [five, six] = ['SC1', 'SC4'].map((id) => readType(familyById(id), schlageEdge(XS, ...key), false));
+    return six.util - five.util;
   };
-  assert.equal(read([2, 5, 1, 6, 4, 1], 3.45, 0.03), 'SC4 251641');
-  assert.equal(read([2, 5, 1, 6, 4], 3.06, -0.03), 'SC1 25164');
+  const long = [2, 5, 1, 6, 4, 1], flat = lead(long, 3.45);
+  for (const k of [-0.03, 0.03]) assert.ok(Math.abs(lead(long, 3.45, k) - flat) < 0.3);
+  for (const k of [-0.03, 0.03]) assert.ok(lead(long.slice(0, 5), 3.06, k) < flat - 2);
 });
 
 test('a key foreshortened along its blade is read by where the ruler puts the edge', async (t) => {
@@ -200,6 +202,62 @@ test('a key foreshortened along its blade is read by where the ruler puts the ed
   // Its cuts are drawn where they are in the photo.
   code.forEach((_, i) => assert.ok(Math.abs(stationCropX(d, i) - ((0.231 + 0.156 * i) / 0.343) * squeeze) < 0.03));
   assert.ok(Math.abs(tipCropX(d) - 3.06 * squeeze) < 0.05);
+});
+
+/** The traced edge of a key of type f in blade heights, tip at x = `tip`, its bitting-side shoulder at `step` and all cuts `off` steps too deep. */
+function edgeOf(f, XS, code, { tip, step = 0, off = 0 }) {
+  const at = (i) => (f.stop === 'tip' ? tip - f.first - (f.pins - 1 - i) * f.spacing : f.first + i * f.spacing);
+  const top = XS.map((x) => (x > tip ? NaN : x < step ? 1.22 : Math.min(1, 0.45 + 1.1 * (tip - x),
+    ...code.map((c, i) => f.roots[f.codes.indexOf(c)] - off * f.increment + Math.max(0, Math.abs(x - at(i)) - f.flat / 2) * f.slope))));
+  return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, front: true };
+}
+
+test('the ruler settles how deep a key is whose cuts are placed from the tip', async (t) => {
+  const { decode, familyById } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  const f = familyById('BEST7'), code = [5, 1, 4, 7, 3, 6, 2], first = edgeOf(f, XS, code, { tip: 3.8, off: -0.5 }), x = Float64Array.from(XS.filter((v) => v <= 3.8));
+  // Halfway between two depths throughout; the second crop is the one that is read.
+  const read = (by) => decode({ ...first, top: first.top.map((v) => v + 0.2), tail: { ...first, ruler: { x, y: Float64Array.from(first.top.slice(0, x.length), (v) => v + by * f.increment) } } }, 'BEST7')[0].codes.join('');
+  assert.equal(read(-0.5), '5147362');
+  assert.equal(read(0.5), '4036251');
+});
+
+test('a six-pin Kwikset key is read whose shoulder lies one cut ahead on the bitting side', async (t) => {
+  const { decode, familyById } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  const f = familyById('KW10'), code = [2, 4, 1, 5, 3, 6], length = f.first + 5 * f.spacing + f.tail, e = edgeOf(f, XS, code, { tip: length - 0.2, step: f.ahead });
+  assert.equal(decode(e, 'KW10')[0].codes.join(''), '241536');
+  f.ahead = 0;
+  assert.notEqual(decode(e, 'KW10')[0].codes.join(''), '241536');
+});
+
+test('a maker\'s name on the head speaks for its types, however it was misread, and other words for none', async (t) => {
+  const { namesIn } = await load(t, '/src/lib/stamp.ts'), { decode, familyById } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  assert.deepEqual(namesIn(['KW|LKSET', '25164', 'TITAN']).map((n) => n.types), [['KW1', 'KW10', 'KW1P'], ['KW10']]);
+  assert.deepEqual(namesIn(['CHLAGE', 'YAIE']).map((n) => [n.types[0], n.conf > 2.9 && n.conf < 5]), [['SC1', true], ['Y1', true]]);
+  assert.deepEqual(namesIn(['DONOTDUPLICATE', 'ILCO', 'USA', 'LE', '1145', 'SCHLIESSTECHNIK', 'MASTERKEY']), []);
+  // By the cuts alone a Lockwood key passes for one of a commoner type.
+  const f = familyById('LW4'), e = edgeOf(f, XS, [2, 5, 3, 6, 4], { tip: f.first + 4 * f.spacing + f.tail });
+  assert.notEqual(decode(e)[0].family, 'LW4');
+  assert.equal(decode(e, undefined, namesIn(['L0CKWOOD']))[0].family, 'LW4');
+});
+
+test('of a key seen from the back the type network gets the mirror image, as in training, and the text reader does not', async (t) => {
+  const { keyCrop, headCrop, KEY_VIEWS } = await load(t, '/src/lib/stamp.ts'), { PX, Y1 } = await load(t, '/src/lib/geometry.ts');
+  // A photo that is white above the middle of the blade and black below, the blade's back down, its tip to the right or left.
+  const photo = { width: 700, height: 300, data: new Uint8ClampedArray(700 * 300 * 4).map((_, i) => (i < 700 * 150 * 4 ? 255 : 0)) };
+  const crop = (along) => [along / 4, 0, 350 - 128 * along, 0, 0.25, 150 - ((Y1 - 0.5) * PX) / 4], shade = (im, y) => im.data[4 * (y * im.width + (im.width >> 1))];
+  for (const along of [1, -1]) {
+    const head = headCrop(photo, crop(along));
+    for (const view of KEY_VIEWS) {
+      const key = keyCrop(photo, crop(along), view, 114);
+      assert.deepEqual([shade(key, 60), shade(key, key.height - 60)], [255, 0]);
+    }
+    assert.deepEqual([shade(head, 150), shade(head, head.height - 150)], along > 0 ? [255, 0] : [0, 255]);
+  }
+  const beyond = keyCrop(photo, [0.25, 0, 5000, 0, 0.25, 0], KEY_VIEWS[0], 114);
+  assert.ok(beyond.data.every((v, i) => v === (i % 4 === 3 ? 255 : 114)));
 });
 
 test('a second reading is offered only if it is at least half as likely as the first', async (t) => {

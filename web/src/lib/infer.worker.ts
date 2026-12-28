@@ -9,7 +9,7 @@ import {
 import { type RGBAImage, bitmapToImage, letterbox, shrink, toTensor, warpCrop } from './image';
 import { createSession, runSession } from './ortQueue';
 import { layRuler } from './ruler';
-import { HEAD_VIEW, StampReader, type StampCandidate, headCrop } from './stamp';
+import { KEY_VIEWS, StampReader, type StampCandidate, headCrop, keyCrop } from './stamp';
 
 export interface PipelineResult {
   photo: number; // the worker's number for the photo, to read it again
@@ -29,7 +29,7 @@ export type Reread = Pick<PipelineResult, 'M' | 'crop' | 'prob' | 'edges' | 'tai
 
 let locator: ort.InferenceSession | null = null;
 let reader: ort.InferenceSession | null = null;
-let headModel: ort.InferenceSession | null = null;
+let keytype: ort.InferenceSession | null = null;
 let rulerModel: ort.InferenceSession | null = null;
 let backend = 'wasm';
 const initTimings: Record<string, number> = {};
@@ -44,16 +44,16 @@ async function init(base: string, forceWasm = false) {
   // error, that shape ops run on the CPU, which is by design.
   const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all', logSeverityLevel: 3 };
   const progress = (name: string) => (p: number) => postMessage({ type: 'progress', name, p });
-  const [locBuf, readBuf, headBuf, rulerBuf] = await Promise.all([
+  const [locBuf, readBuf, typeBuf, rulerBuf] = await Promise.all([
     fetchWithProgress(`${base}models/locator.onnx`, progress('locator')),
     fetchWithProgress(`${base}models/reader.onnx`, progress('reader')),
-    fetchWithProgress(`${base}models/head.onnx`, () => {}),
+    fetchWithProgress(`${base}models/keytype.onnx`, () => {}),
     fetchWithProgress(`${base}models/ruler.onnx`, progress('ruler')),
   ]);
   let t = performance.now();
   locator = await createSession(locBuf, opts);
   reader = await createSession(readBuf, opts);
-  headModel = await createSession(headBuf, opts);
+  keytype = await createSession(typeBuf, opts);
   rulerModel = await createSession(rulerBuf, opts);
   initTimings.sessions = performance.now() - t;
   // One run of each model on a blank input compiles the GPU shaders now, while the photo is being
@@ -62,7 +62,7 @@ async function init(base: string, forceWasm = false) {
   await runSession(locator, { input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
   await runSession(reader, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
   await runSession(rulerModel, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
-  await runSession(headModel, { input: new ort.Tensor('float32', new Float32Array(3 * HEAD_SIZE * HEAD_SIZE), [1, 3, HEAD_SIZE, HEAD_SIZE]) });
+  await readLooks({ data: new Uint8ClampedArray(4), width: 1, height: 1 }, [0.1, 0, 0, 0, 0.1, 0]);
   initTimings.warmup = performance.now() - t;
   // The stamped-code reader is optional: it loads after the decoder is ready. A photo read while it
   // is still loading waits for it at the stamp step (see run); if it fails to load, photos are
@@ -318,23 +318,16 @@ async function locateIn(img: RGBAImage, focus?: Focus): Promise<Located & { view
   return first;
 }
 
-const HEAD_SIZE = Math.round((HEAD_VIEW.x[1] - HEAD_VIEW.x[0]) * HEAD_VIEW.res);
-
-/** Probabilities of the key's head, averaged over the head and its upside-down copy (head.py probs). */
-async function readHead(img: RGBAImage, M: Affine): Promise<number[]> {
-  const x = toTensor(headCrop(img, M, HEAD_VIEW)), n = HEAD_SIZE, out: number[] = [];
-  for (const flip of [false, true]) {
-    let v = x;
-    if (flip) {
-      v = new Float32Array(x.length);
-      for (let c = 0; c < 3; c++) for (let y = 0; y < n; y++) v.set(x.subarray((c * n + y) * n, (c * n + y + 1) * n), (c * n + n - 1 - y) * n);
-    }
-    const r = await runSession(headModel!, { input: new ort.Tensor('float32', v, [1, 3, n, n]) });
-    const z = Array.from(r[headModel!.outputNames[0]].data as Float32Array), m = Math.max(...z);
-    const e = z.map((q) => Math.exp(q - m)), s = e.reduce((a, b) => a + b, 0);
-    e.forEach((q, i) => { out[i] = (out[i] ?? 0) + q / s / 2; });
-  }
-  return out;
+/** How likely each key type is by the looks of the head and of the blade (train/keytype.py probs). */
+async function readLooks(img: RGBAImage, M: Affine): Promise<number[][]> {
+  const crops = KEY_VIEWS.map((v) => keyCrop(img, M, v, 114)), [{ width, height }] = crops, n = 3 * width * height, input = new Float32Array(crops.length * n);
+  crops.forEach((c, i) => input.set(toTensor(c), i * n));
+  const r = await runSession(keytype!, { input: new ort.Tensor('float32', input, [crops.length, 3, height, width]) });
+  const all = Array.from(r[keytype!.outputNames[0]].data as Float32Array), k = all.length / crops.length;
+  return crops.map((_, i) => {
+    const z = all.slice(i * k, (i + 1) * k), m = Math.max(...z), e = z.map((q) => Math.exp(q - m)), s = e.reduce((a, b) => a + b, 0);
+    return e.map((q) => q / s);
+  });
 }
 
 const READ_SCALE = 0.55;
@@ -370,21 +363,20 @@ function clip(img: RGBAImage, M: Affine, ...curves: Float64Array[]): void {
   }
 }
 
-/** The key's maker as seen in the grooves, and key coordinates of the traced edge. */
-async function readRuler(input: Float32Array, top: Float64Array, bot: Float64Array): Promise<Pick<Edges, 'ruler' | 'grooves'>> {
+/** Key coordinates of the traced edge. */
+async function readRuler(input: Float32Array, top: Float64Array, bot: Float64Array): Promise<Edges['ruler']> {
   const out = await runSession(rulerModel!, { input: new ort.Tensor('float32', input, [1, 3, CH, CW]) });
-  const p = out.makers.data as Float32Array; // Kwikset, Schlage, American, Master, BEST, other
-  return { ruler: layRuler(out.votes.data as Float32Array, top, bot), grooves: [p[0], p[1], p[2], p[3] + p[4] + p[5]] };
+  return layRuler(out.votes.data as Float32Array, top, bot);
 }
 
 // Long blades whose cuts are placed from the tip (BEST) get a second crop with the tip at x = TAIL_TIP, once the tip of the
 // first one lies past TAIL_MIN (blade heights).
 const TAIL_TIP = 3.8, TAIL_MIN = 3.6;
 
-/** Edges of a crop that ends just past the tip, for types whose cuts are placed from it; null where the blade ends well
- * within the first crop (train/pipeline.py tail_view). */
+/** Edges of a crop that ends just past the tip, for types whose cuts are placed from it, and the ruler's reading of it; null
+ * where the blade ends well within the first crop (train/pipeline.py tail_view). */
 async function readTail(img: RGBAImage, M: Affine, top: Float64Array, bot: Float64Array, wanted: boolean) {
-  let e = { top, bot }, moved = 0, crop: RGBAImage | null = null;
+  let e = { top, bot }, moved = 0, r: Awaited<ReturnType<typeof read>> | null = null;
   for (let i = 0; i < 4; i++) {
     const bh = bladeHeights(e.top, e.bot), tip = bh ? tipX(bh.h) : NaN;
     if (isNaN(tip) || (!i && tip < TAIL_MIN && !wanted)) return null;
@@ -392,12 +384,11 @@ async function readTail(img: RGBAImage, M: Affine, top: Float64Array, bot: Float
     if (i === 3 || (!out && Math.abs(step) < 0.08)) break;
     const [a, b] = bh!.line, n = Math.hypot(1, a), y = a * step + b;
     M = cropAffine(toPhoto(M, step, y), toPhoto(M, step - a / n, y + 1 / n), toPhoto(M, step + 2.5 / n, y + (2.5 * a) / n));
-    const r = await read(img, M, READ_SCALE);
+    r = await read(img, M, READ_SCALE);
     e = edges(r.prob);
-    crop = r.crop;
     moved += step;
   }
-  return moved ? { edges: e, M, crop: crop! } : null;
+  return moved && r ? { edges: { ...e, ruler: await readRuler(r.input, e.top, e.bot) }, M, crop: r.crop } : null;
 }
 
 function refine(M: Affine, prob: Float32Array): Affine | null {
@@ -426,9 +417,9 @@ async function measure(img: RGBAImage, M: Affine, wantTail: boolean): Promise<Om
     farOffset = farFaceOffset(top, bot, f.top, f.bot);
   }
   const pxPerBh = PX * Math.min(Math.sqrt(Math.abs(M[0] * M[4] - M[1] * M[3])), READ_SCALE); // effective source px per blade height
-  const head = await readHead(img, M), ruler = await readRuler(input, top, bot), tail = await readTail(img, M, top, bot, wantTail);
+  const looks = await readLooks(img, M), ruler = await readRuler(input, top, bot), tail = await readTail(img, M, top, bot, wantTail);
   const front = M[0] * M[4] - M[1] * M[3] > 0; // crops of the other side are mirrored
-  return { M, crop, prob, tail, edges: { top, bot, pxPerBh, farOffset, head, ...ruler, tail: tail?.edges, front, blur: blurOf(prob) } };
+  return { M, crop, prob, tail, edges: { top, bot, pxPerBh, farOffset, looks, ruler, tail: tail?.edges, front, blur: blurOf(prob) } };
 }
 
 /** Digit strings stamped on the head, once their models have loaded. */

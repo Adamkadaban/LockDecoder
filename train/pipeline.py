@@ -1,7 +1,7 @@
 """End-to-end inference: photo -> landmarks -> rectified blade -> outline -> ruler -> decoded bitting.
 
 The networks: the locator finds the blade, the reader traces it, the ruler (calib.py) says where everything in the crop
-sits on the key, and a small one looks at the key's head. decode.py turns the traced edge into a code."""
+sits on the key, and a small one names its type from the looks of its head and its blade (keytype.py). decode.py turns the traced edge into a code."""
 import itertools
 import os
 import sys
@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
+import keytype  # noqa
 from common import letterbox_image, CH, CW, LOC_SIZE, LOC_STRIDE, PX, X0, Y1, crop_affine, letterbox_affine, to_tensor, warp_crop  # noqa
 from decode import FAMILIES, XS, blade_frame, blurred, decode, in_crop, probability, tilt_from_faces, tip_x  # noqa
 from keyprofile import blur, edges  # noqa
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TIP_STOP = {f.id: f.stop == "tip" for f in FAMILIES}
 # The shipped pair (docs/TRAINING.md); override with LD_LOCATOR / LD_READER.
 DEFAULT_LOCATOR = os.environ.get("LD_LOCATOR", str(ROOT / "runs/locator_v8/last.pt"))
-DEFAULT_HEAD = Path(os.environ.get("LD_HEAD", str(ROOT / "runs/head_v1/last.pt")))  # key type hints; optional
+DEFAULT_KEYTYPE = os.environ.get("LD_KEYTYPE", str(ROOT / "runs/keytype_v1/last.pt"))
 DEFAULT_READER = os.environ.get("LD_READER", str(ROOT / "runs/reader_s6/last.pt"))
 DEFAULT_RULER = Path(os.environ.get("LD_RULER", str(ROOT / "runs/ruler_v1/last.pt")))
 # Source px per crop px of the final read. 0.55 (about 99 source px per blade height) reads sharp real photos more
@@ -46,7 +47,8 @@ MIN_LANDMARK_SCORE = 0.52  # locator peak score below this: no key blade in the 
 # OTHERS other places that look like a blade are then read as well, and the one that scores best is taken if it leads by
 # OTHER_LEAD (a log-probability). A place scores what its reading does, less OTHER_BLUR for every unit its edge is blurred (what
 # is no key has no sharp edge), plus OTHER_LIKE times its view_quality.
-DOUBT, OTHERS, OTHER_LEAD, OTHER_BLUR, OTHER_LIKE = 0.6, 4, 3.0, 2.0, 6.0
+# How well its code fits (without what the looks and the type say) counts for OTHER_FIT more than between types.
+DOUBT, OTHERS, OTHER_LEAD, OTHER_BLUR, OTHER_LIKE, OTHER_FIT = 0.6, 4, 3.0, 2.0, 6.0, 0.53
 OTHER_QUALITY = 0.2  # view_quality of a place worth reading
 
 
@@ -150,7 +152,7 @@ def placed_by(M, top, bot, r):
 
 
 # What decode() is given of a read photo, and what a cache of read photos keeps (evaluate.py --out).
-MEASURED = ("top", "bot", "px_per_bh", "far_offset", "blur", "head", "grooves", "ruler", "tail", "front")
+MEASURED = ("top", "bot", "px_per_bh", "far_offset", "blur", "looks", "ruler", "tail", "tail_ruler", "front")
 
 
 def seen_from_front(M):
@@ -163,8 +165,9 @@ def save_cache(path, out, truth, family):
     d = {k: out[k] for k in MEASURED if out.get(k) is not None and k not in ("tail", "front")}
     if out.get("tail") is not None:
         d["ttop"], d["tbot"] = out["tail"]
-    if d.get("ruler") is not None:
-        d["ruler"] = np.stack(d["ruler"])
+    for k in ("ruler", "tail_ruler"):
+        if d.get(k) is not None:
+            d[k] = np.stack(d[k])
     np.savez_compressed(path, truth=np.array(truth), family=family, M=out["M"], landmarks=out["landmarks"], scores=out["scores"], **d)
 
 
@@ -174,25 +177,24 @@ def cached(z):
     for k in ("px_per_bh", "far_offset", "blur"):
         if k in d:
             d[k] = float(d[k])
-    if "ruler" in d:
-        d["ruler"] = tuple(d["ruler"].astype(float))
+    for k in ("ruler", "tail_ruler"):
+        if k in d:
+            d[k] = tuple(d[k].astype(float))
     if "ttop" in z:
         d["tail"] = (z["ttop"].astype(float), z["tbot"].astype(float))
     return dict(d, top=d["top"].astype(float), bot=d["bot"].astype(float), front=seen_from_front(z["M"]))
 
 
 class Pipeline:
-    def __init__(self, locator_ckpt=None, reader_ckpt=None, device="cuda", ruler_ckpt=None, head_ckpt=None):
+    def __init__(self, locator_ckpt=None, reader_ckpt=None, device="cuda", ruler_ckpt=None, keytype_ckpt=None):
         self.device = device
         self.loc = load_locator(locator_ckpt or DEFAULT_LOCATOR, device).to(device).eval()
         # Encoder and decoder width come from the checkpoint's config.json when it has one (students).
         self.reader = load_reader(reader_ckpt or DEFAULT_READER, device).to(device).eval()
         self.two_face = self.reader.head.out_channels == 2  # second channel: far-face outline (tilt)
         self.far = None  # far-face probability of the last read
-        self.head = self.ruler = None
-        if Path(head_ckpt or DEFAULT_HEAD).exists():
-            import head
-            self.head = head.model(head_ckpt or DEFAULT_HEAD).to(device).eval()
+        self.keytype = keytype.model(keytype_ckpt or DEFAULT_KEYTYPE).to(device).eval()
+        self.ruler = None
         if Path(ruler_ckpt or DEFAULT_RULER).exists():
             import calib
             self.ruler = calib.load(ruler_ckpt or DEFAULT_RULER, device)
@@ -359,14 +361,15 @@ class Pipeline:
         crop, prob = self.read(img, M, TARGET, tta=TTA_FINAL or ())
         top, bot = inside(img, M, *edges(prob))
         out = dict(M=M, crop=crop, prob=prob, top=top, bot=bot, far_offset=self.far_offset(top, bot), far=None if self.far is None else edges(self.far),
-                   px_per_bh=PX * min(float(np.sqrt(abs(np.linalg.det(M[:, :2])))), TARGET), blur=blur(prob), head=None, grooves=None, ruler=None, front=seen_from_front(M))
-        if self.head is not None:
-            from head import head_crop, probs
-            out["head"] = probs(self.head, [head_crop(img, M)], self.device)[0]
+                   px_per_bh=PX * min(float(np.sqrt(abs(np.linalg.det(M[:, :2])))), TARGET), blur=blur(prob), ruler=None, front=seen_from_front(M))
+        out["looks"] = keytype.probs(self.keytype, [keytype.key_views(img, M)], self.device)[0]
         if self.ruler is not None:
             import calib
-            out["ruler"], out["grooves"] = calib.measure(self.ruler, crop, top, bot, XS)
+            out["ruler"] = calib.measure(self.ruler, crop, top, bot, XS)
         out["tail"], out["tail_M"] = self.tail_view(img, M, top, bot, TARGET, wanted=TIP_STOP.get(family, False))
+        out["tail_ruler"] = None
+        if out["tail"] is not None and self.ruler is not None:
+            out["tail_ruler"] = calib.measure(self.ruler, warp_crop(img, out["tail_M"], target=TARGET), *out["tail"], XS)
         return out
 
     def straighten(self, img, lm):
@@ -402,7 +405,10 @@ class Pipeline:
         out = yield from self._full(img, lm, family)
         if probability(out["results"]) < DOUBT:
             def worth(o, quality):
-                return o["results"][0]["util"] - OTHER_BLUR * max(blurred(o["blur"]), 0) + OTHER_LIKE * quality if o["results"] else -np.inf
+                if not o["results"]:
+                    return -np.inf
+                r = o["results"][0]
+                return r["util"] + OTHER_FIT * r["fit"] - OTHER_BLUR * max(blurred(o["blur"]), 0) + OTHER_LIKE * quality
             best = worth(out, view_quality(lm, score)) + OTHER_LEAD
             for quality, place in self.others(views or self.views(img), lm):
                 other = yield from self._full(img, place, family)

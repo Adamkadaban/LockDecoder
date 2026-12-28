@@ -5,7 +5,7 @@ usage: python evaluate.py SET... [--out DIR] [--misses DIR] [--vs ROWS] [--n N] 
 A SET is a folder of photos named FAMILY_BITTING[_anything].jpg (KW1_25341_kitchen.jpg; family ids as in
 engine/catalog.json, dashes between the depths where one has two digits: SA_1-10-3-5-2-7), a folder of renders
 (those held out of training; with --every all of them, for sets never trained on), or `keynet` (its evaluation keys).
-The models are pipeline.py's, or LD_LOCATOR, LD_READER, LD_RULER and LD_HEAD.
+The models are pipeline.py's, or LD_LOCATOR, LD_READER, LD_RULER and LD_KEYTYPE.
 
 Intervals resample sources, not photos: several photos of one key say little more than one. --out keeps one line
 per photo (rows.jsonl) and what was measured on each, for fit_rank.py (DIR/given, DIR/auto) and export_parity.py.

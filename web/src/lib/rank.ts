@@ -2,23 +2,28 @@
 // description): every plausible code is scored on how well its shape fits and on what up to two rulers
 // say about its depth, and the best code of every type competes with those of the other types.
 import { CW, PX, XS } from './geometry';
-import type { Family, View } from './decode';
+import type { Family, Ruled, View } from './decode';
 import type { Geometry, Seen } from './dp';
 import type { StampCandidate } from './stamp';
 
 // Fitted by train/fit_rank.py, in the order of FEATURES and TYPE_FEATURES in rank.py.
 export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138];
-export const TYPE_WEIGHTS = [0.684, -1.964, -0.002, 0.970, -1.952, 1.000, 0.572, -0.488];
+export const TYPE_WEIGHTS = [0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100];
 /** Steps each ruler reads too deep at the true code, per maker: the uncut blade, then the ruler network on a key seen from
  * the back and from the front. */
-const CENTRES: Record<string, [number, number, number]> = { SC: [0.10, 0.09, 0.19], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
+const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
 /** Share of a step by which deep cuts read shallower than they are, per step of depth. */
 const CONTRAST = -0.025;
 /** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest, 3 a look-alike of one of those. */
 const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3 };
-/** No head rules a type out: copies come with off-brand heads. */
-const HEAD_FLOOR = 0.05;
-const MAKERS = ['Kwikset', 'Schlage', 'American'];
+/** No looks rule a type out: copies come with off-brand heads. */
+const LOOKS_FLOOR = 0.02;
+/** The types the network that looks at the head and the blade tells apart, in the order of its output (train/keytype.py). */
+export const LOOKS = ['SC1', 'SC4', 'KW1', 'KW10', 'Y1', 'Y2', 'WR5', 'M1', 'SA', 'AR', 'AM', 'AM5', 'BEST7', 'SA5', 'WR6', 'CR6', 'KW1P', 'LW4', 'LW5'];
+/** Keys that look alike before they are cut. */
+const SAME_BLANK: Record<string, string> = { KW1P: 'KW1', LSA5: 'SA5' };
+/** The type whose blank a type is cut on, and whose head its keys have: the maker, by the first letters. */
+const blank = (id: string) => SAME_BLANK[id] ?? id, maker = (id: string) => blank(id).slice(0, id[0] === 'Y' ? 1 : 2);
 
 const SEEN = 14;
 const SCALES = Array.from({ length: 33 }, (_, i) => 0.84 + i * 0.01);
@@ -82,6 +87,9 @@ export function stampEvidence(codes: number[], stamps: StampCandidate[]): number
   }
   return best >= STAMP_MIN ? best : 0;
 }
+
+/** How much the makers' names read on the head speak for a type (a log). */
+export const nameEvidence = (f: Family, stamps: StampCandidate[]): number => stamps.reduce((s, c) => s + (c.types?.includes(f.id) ? c.conf : 0), 0);
 
 /** The least a code of a type can score, as the traced edge may not be the key's at all: another key's, a shadow, on a wrong
  * scale. That is the likelier the worse even the best code scores. */
@@ -220,14 +228,33 @@ function rulerDepth(f: Family, rows: { d: number; m: number[] }[], roots: number
   return [Math.min(6, Math.max(-6, at)), spread];
 }
 
-/** The candidate codes of one type over all views, or only the code `only`, with what they measure. */
-export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: { x: Float64Array; y: Float64Array } | null, front: boolean, geo: Geometry,
+/** The same for types whose cuts are placed from the tip, which the ruler does not place: from the height it gives the edge at
+ * every cut, or null where the edge does not show them all. */
+function depthBeside(f: Family, tall: number[], roots: number[]): [number, number] | null {
+  return tall.some(isNaN) ? null : rulerDepth(f, [{ d: 0, m: tall }], roots);
+}
+
+/** Where the shoulder on the bitting side was traced, in the type's own frame, for blanks on which it can lie ahead. */
+function stepAt(f: Family, v: View, [sx, dx, k]: Align): number {
+  const x = v.step - dx;
+  return f.ahead ? x / Math.max(sx - k * x, 0.1) : 0;
+}
+
+/** The candidate codes of one type over all views, or only the code `only`, with what they measure. `ruler`: where it puts the
+ * edge, or for types whose cuts are placed from the tip the height it gives every column. */
+export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], ruler: Ruled | Float64Array | null, front: boolean, geo: Geometry,
   only?: string): Row[] {
   const W = WEIGHTS, centre = CENTRES[f.id.slice(0, 2)] ?? [0, 0, 0];
-  const steps = ruler && f.stop !== 'tip' ? rulerHeights(f, ruler.x, ruler.y) : [];
+  const steps = ruler && 'x' in ruler ? rulerHeights(f, ruler.x, ruler.y) : [], half = Math.max(f.flat / 2, 0.03);
   const all: Row[] = [];
   for (const { view, seen } of views) {
-    const memo = new Map<string, Measured>();
+    const memo = new Map<string, Measured>(), beside = new Map<string, number[]>();
+    const tall = (p: Align, y: Float64Array): number[] => {
+      const key = p.join();
+      let r = beside.get(key);
+      if (!r) beside.set(key, (r = geo.stationX(f, ...p, view.xtip, view.xsh).map((x) => median([...y].filter((v, u) => Math.abs(XS[u] - x) < half && isFinite(v))))));
+      return r;
+    };
     const at = (p: Align): Measured => {
       const key = p.join();
       let r = memo.get(key);
@@ -243,10 +270,10 @@ export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], r
       if (js.length < f.pins - 1) continue;
       const m = js.map((j) => M.m[j]), r = js.map((j) => roots[j]), n = js.length;
       // The uncut blade behind the shoulder: where even the first cut's side has run out.
-      const free: number[] = [];
+      const free: number[] = [], from = Math.max(stepAt(f, view, c.at), 0) + 0.05;
       for (let i = 0; i < M.n; i++) {
         const x = M.xt[i];
-        if (!(x < M.st[0] && x > 0.05)) continue;
+        if (!(x < M.st[0] && x > from)) continue;
         let e = Infinity;
         for (let j = 0; j < f.pins; j++) e = Math.min(e, roots[j] + Math.max(Math.abs(x - M.st[j]) - f.flat / 2, 0) * f.slope);
         if (e > 1.03) free.push(M.act[i]);
@@ -267,8 +294,9 @@ export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], r
       let u = W[0] * Math.min(rest / 0.0144 / 5, 20) + W[1] * Math.min((c.err ?? miss) / 0.005, 20) + W[2] * Math.min((k / 0.03) ** 2 / 5, 20);
       u += W[4] * soft((b / 3 - CONTRAST) * spread, 0.09);
       u += isNaN(top) ? W[8] : W[6] * soft(height - centre[0], 0.4);
-      if (steps.length) {
-        const [deep, spread] = rulerDepth(f, steps, roots);
+      const said = steps.length ? rulerDepth(f, steps, roots) : ruler instanceof Float64Array ? depthBeside(f, tall(c.at, ruler), roots) : null;
+      if (said) {
+        const [deep, spread] = said;
         u += W[5] * soft(spread, 0.2) + W[7] * soft(deep - centre[front ? 2 : 1], 0.4);
       }
       all.push({ codes: c.codes, at: c.at, view, base: u, r: roots, M });
@@ -297,11 +325,14 @@ export function rankCodes(f: Family, rows: Row[], stamps: StampCandidate[] = [])
   return [...out.values()].sort((p, q) => q.z - p.z);
 }
 
-/** Log-probability of a type's maker in p (Kwikset, Schlage, American, other), relative to the likeliest maker's. */
-export function makerScore(f: Family, p: number[] | null | undefined): number {
-  if (!p) return 0;
-  const q = p.map((v) => Math.log(Math.min(Math.max(v, HEAD_FLOOR), 1))), i = MAKERS.indexOf(f.brand);
-  return q[i < 0 ? 3 : i] - Math.max(...q);
+/** Log-probabilities of a type's maker by the looks of the key's head, and of its blank by those of the blade (p: both in the order
+ * of LOOKS), each relative to the likeliest one's. */
+export function looksScores(f: Family, p: number[][] | null | undefined): number[] {
+  return p?.map((row, view) => {
+    const group = view ? blank : maker, q = new Map<string, number>();
+    LOOKS.forEach((id, i) => q.set(group(id), (q.get(group(id)) ?? 0) + row[i]));
+    return Math.log(Math.max(q.get(group(f.id))!, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
+  }) ?? [0, 0];
 }
 
 /** How deep the last cut is (tenths of a blade height) if the edge does not rise again beyond it, as it does after any
@@ -324,15 +355,10 @@ function oneSide(f: Family, c: Candidate, geo: Geometry): number {
 }
 
 /** Score of a type's best code against those of other types, without the evidence of a stamp. */
-export function typeScore(f: Family, c: Candidate, head: number[] | null | undefined, grooves: number[] | null | undefined, geo: Geometry): number {
-  const v = c.view, [sx, dx, k] = c.at;
-  let far = 0, off = 0;
-  if (f.stop !== 'tip') {
-    off = (dx - v.xsh) / sx;
-    const tip = v.xtip - dx; // the blade's length as it is, not as perspective shows it
-    if (isFinite(tip)) far = tip / Math.max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail);
-  }
-  const F = [c.z - c.stamp, soft(Math.max(far, 0), 0.2), soft(off, 0.05), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, makerScore(f, head), makerScore(f, grooves),
+export function typeScore(f: Family, c: Candidate, looks: number[][] | null | undefined, geo: Geometry): number {
+  const v = c.view, [sx, dx, k] = c.at, tip = v.xtip - dx; // the blade's length as it is, not as perspective shows it
+  const far = f.stop !== 'tip' && isFinite(tip) ? tip / Math.max(sx - k * tip, 0.1) - (f.first + (f.pins - 1) * f.spacing + f.tail) : 0;
+  const F = [c.z - c.stamp, soft(Math.max(far, 0), 0.2), Math.max(0, f.pins - 5), RARE[f.id] ?? 2, ...looksScores(f, looks),
     f.stop === 'tip' ? 0 : oneSide(f, c, geo)];
   return F.reduce((s, x, i) => s + x * TYPE_WEIGHTS[i], 0);
 }
