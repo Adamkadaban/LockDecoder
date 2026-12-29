@@ -250,8 +250,8 @@ def predict(a):
 
 
 def export(a):
-    from export_onnx import export as to_onnx, fp16_storage
-    to_onnx(model(a.ckpt), (2, 3, HEIGHT, WIDTH), Path(a.out), fp16_storage)  # both views at once
+    from export_onnx import export as to_onnx, fp16_storage, int8_storage
+    to_onnx(model(a.ckpt), (2, 3, HEIGHT, WIDTH), Path(a.out), int8_storage if a.int8 else fp16_storage)  # both views at once
 
 
 if __name__ == "__main__":
@@ -270,5 +270,6 @@ if __name__ == "__main__":
     p = sub.add_parser("export")
     p.add_argument("ckpt")
     p.add_argument("out")
+    p.add_argument("--int8", action="store_true", help="store the weights in 8 bits instead of 16")
     a = ap.parse_args()
     dict(train=train, predict=predict, export=export)[a.mode](a)

@@ -1,6 +1,7 @@
 """Export trained models to ONNX for the browser and check parity with PyTorch.
 
-usage: python export_onnx.py [--locator CKPT] [--reader CKPT] [--ruler CKPT] [--out ../web/public/models] [--fp16 | --int8]
+usage: python export_onnx.py [--locator CKPT] [--reader CKPT] [--ruler CKPT] [--out ../web/models] [--fp16 | --int8]
+       python export_onnx.py --int8 --shrink IN.onnx OUT.onnx   (weights of any other network, such as the text reader's)
 The network that names the key type has its own exporter (keytype.py export).
 """
 import argparse
@@ -71,6 +72,27 @@ def int8_storage(m):
     return fp16_storage(m)
 
 
+def shrink(source, path, storage):
+    """Another exported network with its weights stored small, those kept as Constant nodes too."""
+    m = onnx.load(str(source))
+    nodes = []
+    for n in m.graph.node:
+        t = n.attribute[0].t if n.op_type == "Constant" and n.attribute[0].name == "value" else None
+        if t is None or len(t.dims) < 2:
+            nodes.append(n)
+            continue
+        t.name = n.output[0]
+        m.graph.initializer.append(t)
+    del m.graph.node[:]
+    m.graph.node.extend(nodes)
+    onnx.save(storage(m), str(path))
+    a, b = (ort.InferenceSession(str(p), providers=["CPUExecutionProvider"]) for p in (source, path))
+    i = a.get_inputs()[0]
+    x = np.random.default_rng(0).random([d if isinstance(d, int) else n for d, n in zip(i.shape, (1, 3, 64, 320))], np.float32) * 2 - 1
+    err = np.abs(a.run(None, {i.name: x})[0] - b.run(None, {i.name: x})[0]).max()
+    print(f"{Path(path).name}: {Path(path).stat().st_size / 1e6:.1f} MB, max |before - after| = {err:.2e}")
+
+
 def export(model, shape, path, storage=None, output="output"):
     model.eval()
     x = torch.randn(*shape)
@@ -94,11 +116,14 @@ def main():
     ap.add_argument("--locator", default=str(ROOT / "runs/locator_v8/last.pt"))
     ap.add_argument("--reader", default=str(ROOT / "runs/reader_s6/last.pt"))
     ap.add_argument("--ruler", default=str(ROOT / "runs/ruler_v1/last.pt"))
-    ap.add_argument("--out", default=str(ROOT / "web/public/models"))
+    ap.add_argument("--out", default=str(ROOT / "web/models"))
+    ap.add_argument("--shrink", nargs=2, metavar=("IN", "OUT"), help="only store this network's weights small")
     fmt = ap.add_mutually_exclusive_group()
     fmt.add_argument("--fp16", action="store_true")
     fmt.add_argument("--int8", action="store_true")
     args = ap.parse_args()
+    if args.shrink:
+        return shrink(*args.shrink, int8_storage if args.int8 else fp16_storage)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     torch.backends.mha.set_fastpath_enabled(False)  # the fused attention operator has no ONNX counterpart

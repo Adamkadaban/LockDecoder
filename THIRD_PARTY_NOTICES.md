@@ -28,7 +28,8 @@ licenses; the MIT license does not apply to them.
 
 - **`stamp_det.onnx` and `stamp_rec.onnx`**: the PaddleOCR PP-OCRv4 text detector and recognizer
   (`ch_PP-OCRv4_det_infer.onnx`, `ch_PP-OCRv4_rec_infer.onnx`) as converted to ONNX and distributed
-  by [RapidOCR](https://github.com/RapidAI/RapidOCR), unchanged. Copyright the PaddlePaddle Authors
+  by [RapidOCR](https://github.com/RapidAI/RapidOCR), modified: their weights are stored in 8 bits
+  (`train/export_onnx.py --shrink`). Copyright the PaddlePaddle Authors
   and RapidAI; [Apache License 2.0](licenses/Apache-2.0.txt).
 - **IBM Plex Sans and IBM Plex Mono**, bundled into the web app through Fontsource. Copyright 2019
   and 2017 IBM Corp.; SIL Open Font License 1.1 ([Sans](licenses/OFL-1.1-IBM-Plex-Sans.txt),

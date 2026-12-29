@@ -21,8 +21,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-public/models/
+models/
+public/parts/
 src/lib/catalog.json
+src/lib/files.json
 public/ort/
 public/coi-serviceworker.min.js
 public/licenses/
