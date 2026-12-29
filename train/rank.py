@@ -33,17 +33,18 @@ WEIGHTS = np.array([-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.0
 TYPE_FEATURES = ("code", "tip far", "more cuts", "rare", "head", "blade", "one side")
 TYPE_WEIGHTS = np.array([0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100])
 
-# Steps each ruler reads too deep at the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
+# Steps by which each ruler has the edge above the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
 # blade, then for the ruler on a key seen from the back and from the front (tip to the right, cuts up): the grooves
-# of the two faces do not lie exactly where the ruler learned them.
-CENTRES = {"SC": (0.23, 0.21, 0.38), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00)}
+# of the two faces do not lie exactly where the ruler learned them. It has never seen National's blank: on the one photo there
+# is, whose depths follow from the spacing of its own cuts, it has them 0.7 steps too high.
+CENTRES = {"SC": (0.23, 0.21, 0.38), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00), "NA": (0.00, 0.50, 0.50)}
 CONTRAST = -0.025  # share of a step by which deep cuts read shallower than they are, per step of depth: a median too
 # Copies are sold with plastic, printed and off-brand heads, so no head rules a type out: its probability
 # never counts as less than this.
 LOOKS_FLOOR = 0.02
 LOOKS = ("SC1", "SC4", "KW1", "KW10", "Y1", "Y2", "WR5", "M1", "SA", "AR", "AM", "AM5", "BEST7", "SA5", "WR6", "CR6", "KW1P", "LW4", "LW5")
-SAME_BLANK = {"KW1P": "KW1", "LSA5": "SA5"}  # keys that look alike before they are cut
-RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "LSA5": 3}  # every other type 2
+SAME_BLANK = {"KW1P": "KW1", "LSA5": "SA5", "Y1B": "Y1", "Y2B": "Y2"}  # keys that look alike before they are cut
+RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "LSA5": 3, "Y1B": 3, "Y2B": 3, "NA5": 3}  # every other type 2
 
 # One cutter leaves the whole edge: its flat (times the catalog's), the slope of its sides (times the
 # catalog's) and the blur of the photo are fitted per code, at a cost away from the usual.
@@ -255,7 +256,7 @@ SHIFTS = np.arange(-0.12, 0.121, 0.01)  # how far the cuts may sit from where th
 
 
 def ruler_depths(f, codes, X, Y):
-    """Depth steps by which the edge lies below each code, by the ruler's key coordinates X, Y of the edge, and how much
+    """Depth steps by which the edge lies above each code, by the ruler's key coordinates X, Y of the edge, and how much
     that differs between the cuts; None if the edge does not cover them."""
     st, w = f.first + np.arange(f.pins) * f.spacing, max(f.flat / 2, 0.03)
     M = np.full((len(SHIFTS), f.pins), np.nan)
@@ -369,7 +370,7 @@ def looks(f, p):
         q = {}
         for k, v in zip(LOOKS, row):
             q[group(k)] = q.get(group(k), 0.0) + float(v)
-        out.append(math.log(max(q[group(f.id)], LOOKS_FLOOR) / max(*q.values(), LOOKS_FLOOR)))
+        out.append(math.log(max(q.get(group(f.id), 0.0), LOOKS_FLOOR) / max(*q.values(), LOOKS_FLOOR)))
     return tuple(out)
 
 

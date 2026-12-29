@@ -370,7 +370,8 @@ TIP_SCALES = np.geomspace(0.58, 1.42, 23)  # sizes of the key, relative to the c
 TIP_VIEWS = 2      # of them read, those that fit best
 # Key types read in full: those that fit best in a quick search, and always the most common ones.
 SHORTLIST, COMMON = 4, ("KW1", "SC1", "AM5")
-CLONES = ("LSA5",)  # read only when asked for, or when a stamped code fits them: they look like a commoner type
+# Read only when asked for, or when a stamped code fits them: they look like a commoner type, or the networks do not know them.
+CLONES = ("LSA5", "Y1B", "Y2B", "NA5")
 COARSE_LOOKS = 0.004  # weight of the log-probabilities by the looks of the key against the fit error (blade heights) in that choice
 
 

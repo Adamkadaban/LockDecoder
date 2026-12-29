@@ -358,8 +358,8 @@ export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
 const TIP_SCALES = Array.from({ length: 23 }, (_, i) => 0.58 * (1.42 / 0.58) ** (i / 22));
 const TIP_VIEWS = 2;
 const SHORTLIST = 4, COMMON = ['KW1', 'SC1', 'AM5'];
-/** Read only when asked for, or when a stamped code fits them: they look like a commoner type. */
-const CLONES = ['LSA5'];
+/** Read only when asked for, or when a stamped code fits them: they look like a commoner type, or the networks do not know them. */
+export const CLONES = ['LSA5', 'Y1B', 'Y2B', 'NA5'];
 const COARSE_LOOKS = 0.004;
 
 /** Set the search up for one key type: tilt, which the ruler has taken out of its view, and how precisely the blade height
@@ -693,6 +693,9 @@ const tierOf = (p: number): Tier => (p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM 
 
 /** The digits on the head decided a reading that the traced edge speaks against. */
 export const againstEdge = (d: Decode) => d.behind >= STAMP_AGREES;
+
+/** No type fits the cuts well. So it is for 1% of the known keys that are read right, and for 38% of keys of other makes. */
+export const unlikeAny = (d: Decode) => d.fit < -8 && !againstEdge(d);
 
 /** Confidence tier, "medium" at most for a reading against the edge; mirrors confidence() in train/decode.py. */
 export function confidence(results: Decode[]): Tier {
