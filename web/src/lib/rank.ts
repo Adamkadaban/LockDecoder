@@ -12,11 +12,11 @@ export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, 
 export const TYPE_WEIGHTS = [0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100];
 /** Steps by which each ruler has the edge above the true code, per maker: the uncut blade, then the ruler network on a key seen from
  * the back and from the front. */
-const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00], NA: [0.00, 0.50, 0.50] };
+const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
 /** Share of a step by which deep cuts read shallower than they are, per step of depth. */
 const CONTRAST = -0.025;
 /** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest, 3 a look-alike of one of those. */
-const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3, Y1B: 3, Y2B: 3, NA5: 3 };
+const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3, Y1B: 3, Y2B: 3 };
 /** No looks rule a type out: copies come with off-brand heads. */
 const LOOKS_FLOOR = 0.02;
 /** The types the network that looks at the head and the blade tells apart, in the order of its output (train/keytype.py). */
@@ -366,8 +366,7 @@ export function looksScores(f: Family, p: number[][] | null | undefined): number
   return p?.map((row, view) => {
     const group = view ? blank : maker, q = new Map<string, number>();
     LOOKS.forEach((id, i) => q.set(group(id), (q.get(group(id)) ?? 0) + row[i]));
-    const own = q.get(group(f.id)); // none for a blank the network has never seen
-    return own === undefined ? 0 : Math.log(Math.max(own, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
+    return Math.log(Math.max(q.get(group(f.id))!, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
   }) ?? [0, 0];
 }
 

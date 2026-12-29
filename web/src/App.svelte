@@ -892,7 +892,7 @@
     <button class="close" onclick={() => infoDialog.close()} aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
-    <p>Supports single-sided door and padlock keys from {MAKERS}, plus National 1646 mailbox keys when 1646 is stamped on the head or selected manually. Car keys and double-sided keys aren't supported.</p>
+    <p>Supports single-sided door and padlock keys from {MAKERS}. Car keys and double-sided keys aren't supported.</p>
 
     <h3>Accuracy (every cut right)</h3>
     <dl class="rates">

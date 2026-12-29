@@ -358,10 +358,8 @@ export function reframe(arr: Float64Array, s: number, r: number): Float64Array {
 const TIP_SCALES = Array.from({ length: 23 }, (_, i) => 0.58 * (1.42 / 0.58) ** (i / 22));
 const TIP_VIEWS = 2;
 const SHORTLIST = 4, COMMON = ['KW1', 'SC1', 'AM5'];
-/** Read only when asked for, or when a stamped code fits them: they look like a commoner type, or the networks do not know them. */
-export const CLONES = ['LSA5', 'Y1B', 'Y2B', 'NA5'];
-/** Of these, the ones no network knows: only a name on the head brings them up, not digits that could be their code. */
-const UNSEEN = ['NA5'];
+/** Read only when asked for, or when a stamped code fits them: they look like a commoner type. */
+export const CLONES = ['LSA5', 'Y1B', 'Y2B'];
 const COARSE_LOOKS = 0.004;
 
 /** Set the search up for one key type: tilt, which the ruler has taken out of its view, and how precisely the blade height
@@ -586,7 +584,7 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
  * digit of it if no reading so far (`best`) fits them and its edge. */
 export function stampTypes(ids: string[], found: Reading[][], best: Decode[], stamps: StampCandidate[]): string[][] {
   const cuts = new Set(stamps.map((s) => s.digits.length)), fits = best.some((r) => r.stamped);
-  const may = ids.filter((id) => { const f = familyById(id)!; return nameEvidence(f, stamps) > 0 || (!UNSEEN.includes(id) && (cuts.has(f.pins) || (!fits && cuts.has(f.pins - 1)))); });
+  const may = ids.filter((id) => { const f = familyById(id)!; return cuts.has(f.pins) || (!fits && cuts.has(f.pins - 1)) || nameEvidence(f, stamps) > 0; });
   return found.map((l) => may.filter((id) => !l.some((r) => r.family === id)));
 }
 

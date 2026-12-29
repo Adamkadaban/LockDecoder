@@ -267,7 +267,7 @@ export class StampReader {
         const text = await this.recognise(line);
         if (!text || text.conf < TEXT_SCORE) continue;
         texts.push(text.chars);
-        for (const run of digitRuns(text.chars)) if (!BLANKS[run] && text.conf > (found.get(run) ?? 0)) found.set(run, text.conf);
+        for (const run of digitRuns(text.chars)) if (text.conf > (found.get(run) ?? 0)) found.set(run, text.conf);
       }
     }
     return [...[...found].map(([digits, conf]) => ({ digits, conf })).sort((a, b) => b.conf - a.conf), ...namesIn(texts)];
@@ -304,8 +304,6 @@ const NAMES: Record<string, string[]> = {
   KWIKSET: ['KW1', 'KW10', 'KW1P'], TITAN: ['KW10'], SCHLAGE: ['SC1', 'SC4'], AMERICAN: ['AM5', 'AM'], MASTER: ['M1'], YALE: ['Y1', 'Y2'], WEISER: ['WR5', 'WR6'], ARROW: ['AR'],
   SARGENT: ['SA', 'SA5'], CORBIN: ['CR6'], RUSSWIN: ['CR6'], LOCKWOOD: ['LW4', 'LW5'],
 };
-/** Numbers of blanks, where only the number tells the type. One in 10,000 other keys has the same four digits by chance, about e^-9. */
-const BLANKS: Record<string, string[]> = { 1646: ['NA5'] }, BLANK_READ = 9;
 // Digits the reader takes letters for.
 const ALIKE: Record<string, string> = { 0: 'O', 1: 'I', 3: 'E', 4: 'A', 5: 'S', 8: 'B' };
 // Wrong, missing or extra letters per letter up to which a text is a name, if there is little else in it: SCHLIESSTECHNIK is no
@@ -324,12 +322,11 @@ function edits(name: string, text: string): number {
 }
 
 /** The makers' names in the texts read on a head, each as closely as it was read: exactly, it makes its types e^5 times likelier,
- * with a letter of four wrong e^3. And the numbers of blanks. */
+ * with a letter of four wrong e^3. */
 export function namesIn(texts: string[]): StampCandidate[] {
-  const numbers = [...new Set(texts.flatMap(digitRuns))].filter((n) => BLANKS[n]).map((n) => ({ digits: '', conf: BLANK_READ, types: BLANKS[n] }));
   const words = texts.map((t) => t.replace(/\d/g, (d) => ALIKE[d] ?? '').replaceAll('|', '').replace(/MASTERKEY/g, '')).filter((t) => t.length > 2);
-  return [...numbers, ...Object.entries(NAMES).flatMap(([name, types]) => {
+  return Object.entries(NAMES).flatMap(([name, types]) => {
     const off = Math.min(...words.map((w) => (w.includes(name) ? 0 : w.length > name.length + NAME_EXTRA ? 1 : edits(name, w) / name.length)));
     return off <= NAME_EDITS ? [{ digits: '', conf: 5 - 8 * off, types }] : [];
-  })];
+  });
 }

@@ -243,17 +243,6 @@ test('a maker\'s name on the head speaks for its types, however it was misread, 
   assert.equal(decode(e, undefined, namesIn(['L0CKWOOD']))[0].family, 'LW4');
 });
 
-test('the number of a mailbox blank on the head names its type, which the network that looks at keys has never seen', async (t) => {
-  const { namesIn } = await load(t, '/src/lib/stamp.ts'), { decode, familyById } = await load(t, '/src/lib/decode.ts');
-  const { XS } = await load(t, '/src/lib/geometry.ts');
-  assert.deepEqual(namesIn(['ILCO', '1646R']), [{ digits: '', conf: 9, types: ['NA5'] }]);
-  const f = familyById('NA5'), looks = [0, 1].map(() => Array.from({ length: 19 }, (_, i) => (i === 2 ? 0.82 : 0.01))); // like a Kwikset key
-  const e = { ...edgeOf(f, XS, [1, 3, 0, 4, 2], { tip: f.first + 4 * f.spacing + f.tail }), looks };
-  assert.notEqual(decode(e)[0].family, 'NA5');
-  assert.notEqual(decode(e, undefined, [{ digits: '13042', conf: 1 }])[0].family, 'NA5'); // digits are no code of it
-  assert.deepEqual([decode(e, undefined, namesIn(['1646']))[0]].map((d) => [d.family, d.codes.join('')]), [['NA5', '13042']]);
-});
-
 test('of a key seen from the back the type network gets the mirror image, as in training, and the text reader does not', async (t) => {
   const { keyCrop, headCrop, KEY_VIEWS } = await load(t, '/src/lib/stamp.ts'), { PX, Y1 } = await load(t, '/src/lib/geometry.ts');
   // A photo that is white above the middle of the blade and black below, the blade's back down, its tip to the right or left.
