@@ -6,16 +6,45 @@ import math
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
-from common import LOC_SIZE, LOC_STRIDE, LocatorDataset, heatmaps, list_samples
+from common import LOC_SIZE, LOC_STRIDE, LocatorDataset, degrade, heatmaps, letterbox_affine, letterbox_image, list_samples, photometric, to_tensor
 from models import Locator, load_locator
 
 ROOT = Path(__file__).resolve().parent.parent
 HM = LOC_SIZE // LOC_STRIDE
+
+
+class Photos(Dataset):
+    """Real photos without labels for the teacher to mark, and parts of them, turned and degraded as the renders are."""
+
+    def __init__(self, dirs, length, worse):
+        self.files = [f for d in dirs for q in ("*.jpg", "*.png") for f in sorted(Path(d).rglob(q))]
+        self.length = length
+        self.worse = worse
+
+    def __len__(self):
+        return self.length
+
+    def __getitem__(self, i):
+        rng = random.Random()
+        img = None
+        while img is None:
+            img = cv2.imread(str(rng.choice(self.files)), cv2.IMREAD_COLOR)
+        h, w = img.shape[:2]
+        if rng.random() < 0.6:
+            f = rng.uniform(0.35, 0.95)
+            cw, ch = max(64, int(w * f)), max(64, int(h * f))
+            x0, y0 = rng.randint(0, max(0, w - cw)), rng.randint(0, max(0, h - ch))
+            img = img[y0:y0 + ch, x0:x0 + cw]
+        if rng.random() < self.worse:
+            img = degrade(img, rng, f=min(1.0, rng.uniform(200, 800) / max(img.shape[:2])))
+        h, w = img.shape[:2]
+        return to_tensor(photometric(letterbox_image(img, letterbox_affine(w, h, rng)), rng, strong=False))
 
 
 def decode_heatmaps(hm):
@@ -73,9 +102,13 @@ def main():
     ap.add_argument("--width", type=float, default=1.0, help="decoder channel multiplier (students)")
     ap.add_argument("--teacher", default="", help="locator checkpoint to distil from (its heatmaps on every image)")
     ap.add_argument("--distill", type=float, default=1.0, help="weight of the distillation loss")
+    ap.add_argument("--photos", default="", help="folders of real photos without labels that the teacher marks")
+    ap.add_argument("--photo-share", type=float, default=0.4, help="share of every batch taken from them")
+    ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--compile", action="store_true", help="torch.compile the model (and teacher) for training steps")
     ap.add_argument("--degrade", type=float, default=0.0, help="probability of common.degrade on a training photo")
     args = ap.parse_args()
+    cv2.setNumThreads(0)  # the loaders are forked: once OpenCV has opened its threads here, they wait for them for ever
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = "cuda"
@@ -96,15 +129,21 @@ def main():
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, s / 500) * 0.5 * (1 + math.cos(math.pi * min(s, args.steps) / args.steps)))
     step, best, t0 = 0, 1e9, time.time()
+    n_photos = round(args.bs * args.photo_share) if args.photos and teacher is not None else 0
     log = open(out / "log.jsonl", "a")
     while step < args.steps:
         dirs = args.data.split(",")  # several render sets may be combined
         train_files = [f for d in dirs for f in list_samples(d, "train")]
         val_files = [f for d in dirs for f in list_samples(d, "val")]
         random.Random(0).shuffle(val_files)
-        dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p, degrade=args.degrade), batch_size=args.bs,
-                        num_workers=8, drop_last=True, prefetch_factor=4, pin_memory=True)
+        dl = DataLoader(LocatorDataset(train_files, length=1000 * args.bs, crop_p=args.crop_p, degrade=args.degrade), batch_size=args.bs - n_photos,
+                        num_workers=max(1, args.workers * (args.bs - n_photos) // args.bs), drop_last=True, prefetch_factor=4, pin_memory=True)
+        real = iter(DataLoader(Photos(args.photos.split(","), n_photos * (1000 * args.bs // (args.bs - n_photos) + 1), args.degrade), batch_size=n_photos,
+                               num_workers=max(1, args.workers * n_photos // args.bs), drop_last=True, prefetch_factor=4, pin_memory=True)) if n_photos else None
         for x, pts, others in dl:
+            marked = len(x)  # the photos behind them have no labels, only the teacher's
+            if real is not None:
+                x = torch.cat([x, next(real)])
             x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)
             pts = pts.to(device)
             target = heatmaps(pts, HM, sigma=2.0)
@@ -114,7 +153,7 @@ def main():
                 hm = fwd(x)
             hm = hm.float()
             pos = target > 0.05
-            loss = F.binary_cross_entropy_with_logits(hm, target, pos_weight=None, reduction="none")
+            loss = F.binary_cross_entropy_with_logits(hm[:marked], target, pos_weight=None, reduction="none")
             loss = (loss * (1 + 20 * target)).mean()
             if teacher is not None:
                 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
