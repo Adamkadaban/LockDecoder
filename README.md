@@ -23,7 +23,7 @@ Photograph a house or padlock key to read its key type and bitting code. Runs en
 - **Verified (18):** Schlage SC1/SC4, Kwikset KW1/KW10, Yale 5/6-pin (.019 and .025 steps), Weiser 5/6-pin, Master M1, Sargent 5/6-pin, Arrow 6-pin, American 5/6-pin, BEST SFIC A2 7-pin, Corbin Russwin System 70.
 - **Provisional (5):** LSDA 5-pin (Sargent keyway), Kwikset pre-1992, Lockwood LW4/LW5, National mailbox (Ilco 1646).
 
-Yale's .025 system, LSDA and the National mailbox key are only read when you pick them. When no type fits, the app says so instead of showing a code.
+Yale's .025 system, LSDA and the National mailbox key are only read when you pick them or what is stamped on the key speaks for them, such as 1646 on a mailbox key. When no type fits, the app says so instead of showing a code.
 
 Double-sided automotive and laser/track keys are not supported. Heavy tilt (>~18°), harsh glare, and fingers covering the blade back reduce accuracy.
 

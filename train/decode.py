@@ -372,6 +372,7 @@ TIP_VIEWS = 2      # of them read, those that fit best
 SHORTLIST, COMMON = 4, ("KW1", "SC1", "AM5")
 # Read only when asked for, or when a stamped code fits them: they look like a commoner type, or the networks do not know them.
 CLONES = ("LSA5", "Y1B", "Y2B", "NA5")
+UNSEEN = ("NA5",)  # of these, the ones no network knows: only a name on the head brings them up, not digits that could be their code
 COARSE_LOOKS = 0.004  # weight of the log-probabilities by the looks of the key against the fit error (blade heights) in that choice
 
 
@@ -597,7 +598,7 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
         for by, rows in zip(layouts, found):
             for f in fams:
                 named = rank.name_evidence(f, stamps) > 0
-                if f.id not in rows and (named or f.pins in cuts or not fits and f.pins - 1 in cuts) and start(f, by) is not None and (r := read(f, by)) and (named or r[1][0]["stamp"]):
+                if f.id not in rows and (named or f.id not in UNSEEN and (f.pins in cuts or not fits and f.pins - 1 in cuts)) and start(f, by) is not None and (r := read(f, by)) and (named or r[1][0]["stamp"]):
                     rows[f.id] = r
         results = together(found)
     out = []

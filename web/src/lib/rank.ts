@@ -366,7 +366,8 @@ export function looksScores(f: Family, p: number[][] | null | undefined): number
   return p?.map((row, view) => {
     const group = view ? blank : maker, q = new Map<string, number>();
     LOOKS.forEach((id, i) => q.set(group(id), (q.get(group(id)) ?? 0) + row[i]));
-    return Math.log(Math.max(q.get(group(f.id)) ?? 0, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
+    const own = q.get(group(f.id)); // none for a blank the network has never seen
+    return own === undefined ? 0 : Math.log(Math.max(own, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
   }) ?? [0, 0];
 }
 

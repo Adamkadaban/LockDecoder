@@ -288,6 +288,7 @@ export class Decoder {
     if (place) {
       const next = await this.more<Reread | null>({ type: 'again', photo: res.photo, M: res.M, place, wantTail: wantTail(family) });
       if (next) {
+        if (!next.stamp.length) next.stamp = res.stamp; // it is the same key: what was read on its head before still holds
         const better = await this.match(next.edges, family, next.stamp);
         if (better.length) return { ...res, ...next, decodes: better };
       }

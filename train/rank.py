@@ -362,7 +362,7 @@ def maker(k):
 
 def looks(f, p):
     """Log-probabilities of a type's maker by the looks of the key's head, and of its blank by those of the blade (p: keytype.py,
-    both in the order of LOOKS), each relative to the likeliest one's."""
+    both in the order of LOOKS), each relative to the likeliest one's. 0 for a blank the network has never seen."""
     if p is None:
         return 0.0, 0.0
     out = []
@@ -370,7 +370,7 @@ def looks(f, p):
         q = {}
         for k, v in zip(LOOKS, row):
             q[group(k)] = q.get(group(k), 0.0) + float(v)
-        out.append(math.log(max(q.get(group(f.id), 0.0), LOOKS_FLOOR) / max(*q.values(), LOOKS_FLOOR)))
+        out.append(math.log(max(q[group(f.id)], LOOKS_FLOOR) / max(*q.values(), LOOKS_FLOOR)) if group(f.id) in q else 0.0)
     return tuple(out)
 
 

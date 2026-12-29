@@ -880,7 +880,7 @@
     <button class="close" onclick={() => infoDialog.close()} aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
-    <p>Works with many door and padlock keys from {MAKERS}. National mailbox keys are read if you pick that type. Not for car keys or keys with cuts on both edges.</p>
+    <p>Works with many door and padlock keys from {MAKERS}. National mailbox keys are read if 1646 is stamped on the head or you pick that type. Not for car keys or keys with cuts on both edges.</p>
 
     <h3>How often the whole code is right</h3>
     <p>Each reading comes with a label:</p>
