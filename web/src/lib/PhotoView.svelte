@@ -178,7 +178,7 @@
 </script>
 
 <figure class="photo" bind:this={wrap}>
-  {#if failed}<p class="failed">Could not display photo. Use the cut gauge instead.</p>{/if}
+  {#if failed}<p class="failed">Could not display the photo. Use the cut gauge instead.</p>{/if}
   <canvas bind:this={canvas} class:pickable={full && onpick && !picking} onclick={pick}
     aria-label={full ? 'Whole photo, with the read key outlined' : 'Photo rotated head to tip, with the decoded cut edge'}></canvas>
   <figcaption>

@@ -418,6 +418,16 @@ test('a file that is no photo is told while the decoder is still loading', async
   client.engine.end('The test is over.', 'gone');
 });
 
+test('a browser with WebAssembly switched off is told from one that is too old for it', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const workers = inferenceWorkers(t, (w) => w.ready('wasm'), () => {});
+  stubGlobals(t, { WebAssembly: { validate: () => false } });
+  await assert.rejects(new Decoder().ready, { kind: 'outdated' });
+  globalThis.WebAssembly = undefined;
+  await assert.rejects(new Decoder().ready, { kind: 'unsupported' });
+  assert.equal(workers.length, 0);
+});
+
 test('a decoder that died is started again by the next attempt, and requests that fail with it share its successor', async (t) => {
   const { Decoder } = await loadClient(t);
   let dies = (n) => n <= 2;

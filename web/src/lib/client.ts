@@ -18,9 +18,10 @@ export type Choice = string | string[] | undefined;
 
 const wantTail = (family: Choice) => typeof family === 'string' && familyById(family)?.stop === 'tip';
 
-/** What went wrong, for the page to say: the download stopped, or the site has a newer version; the browser cannot run the
- * decoder; the photo cannot be opened; a worker died, as phones let them when they lock or another app needs the memory. */
-export type Failure = 'download' | 'gone' | 'unsupported' | 'photo' | 'stopped' | 'other';
+/** What went wrong, for the page to say: the download stopped, or the site has a newer version; the browser has WebAssembly
+ * switched off, or is too old; the photo cannot be opened; a worker died, as phones let them when they lock or another app
+ * needs the memory. */
+export type Failure = 'download' | 'gone' | 'unsupported' | 'outdated' | 'photo' | 'stopped' | 'other';
 export const failureOf = (e: unknown): Failure => (e instanceof DecoderError ? e.kind : 'other');
 export class DecoderError extends Error {
   kind: Failure;
@@ -172,7 +173,8 @@ export class Decoder {
   /** Load the decoder, again after it failed: what had arrived of a download is still there. If the networks do not start, for
    * instance because the GPU's driver fails, they get one more chance on the CPU. */
   load(): Promise<string> {
-    if (typeof WebAssembly === 'undefined' || !WebAssembly.validate(SIMD)) return this.follow(Promise.reject(new DecoderError('No WebAssembly with SIMD.', 'unsupported')));
+    const lack: Failure | null = typeof WebAssembly === 'undefined' ? 'unsupported' : WebAssembly.validate(SIMD) ? null : 'outdated';
+    if (lack) return this.follow(Promise.reject(new DecoderError('No WebAssembly with SIMD.', lack)));
     // ?wasm in the URL runs the models on the CPU even where WebGPU is available (for comparing speed).
     const first = this.start(new URLSearchParams(location.search).has('wasm'));
     return this.follow(first.ready.catch((e) => {
