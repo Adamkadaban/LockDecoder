@@ -11,7 +11,7 @@ licenses; the MIT license does not apply to them.
   copied unmodified and renamed. Licensed under
   [CC BY-NC-SA 2.0](https://creativecommons.org/licenses/by-nc-sa/2.0/): credit the author, use them
   only for non-commercial purposes, and share adaptations under the same license.
-- **The key photo in `docs/preview-result.png` and `docs/preview-gauge.png`**: key 002 (obverse)
+- **The key photo in `docs/preview-result.png` and `docs/preview-gauge.png`**: key 002 (reverse)
   from [KeyNet v1.0.0](https://doi.org/10.5281/zenodo.7749369) by Alexander Ke, Lydia Chan and To
   Chin Yu, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). In the
   screenshots LockDecoder has rotated and cropped it and drawn over it. The rest of each screenshot
