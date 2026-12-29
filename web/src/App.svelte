@@ -856,7 +856,7 @@
 
         {#if evidence === 'photo' || withheld}
           {#key file}
-            <PhotoView {file} M={readOn!.M} decode={drawn} plain={withheld} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
+            <PhotoView {file} M={readOn!.M} top={readOn!.top} decode={drawn} plain={withheld} {codes} width={result.width} height={result.height} {selected} weak={weakCuts}
               onpick={pickKey} {picking} {pickNote} />
           {/key}
         {:else}

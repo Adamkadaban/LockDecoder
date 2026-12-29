@@ -632,23 +632,44 @@ function toCrop(d: Decode, x: number, h: number): [number, number] {
   return [X, d.line[0] * X + d.line[1] + d.unit * h];
 }
 
-/** Ideal bitting edge for a decode (optionally with edited codes) as crop-frame bh points. */
-export function profilePoints(d: Decode, codes: number[] = d.codes): [number, number][] {
+/** The share of a cut's flat over which the drawn edge keeps to the depth that was read; the way (blade heights) on which it returns to
+ * the traced edge before the first cut and after the last; how far the metal can lie above the type's shape; and a fall of the
+ * traced edge, within 5 points that lie STEP apart, that only a shoulder has. */
+const FLAT_KEPT = 0.6, REACH = 0.25, ABOVE = 0.04, FALL = 0.05, STEP = 0.004;
+
+/** The bitting edge of a decode (optionally with edited codes) as crop-frame bh points: the traced edge `top`, led through the depths
+ * that were read. Between the cuts keys are worn and filed in ways that no type's shape has. Where a code was edited, the edge
+ * moves by as much as the type's shape does. */
+export function profilePoints(d: Decode, codes: number[], top: ArrayLike<number>): [number, number][] {
   const f = familyById(d.family);
   if (!f) return [];
-  const roots = codes.map((c) => f.roots[f.codes.indexOf(c)] ?? f.roots[0]);
+  const at = d.stations, last = at.length - 1, half = (d.sx * f.flat) / 2, kept = FLAT_KEPT * half, root = (c: number) => f.roots[f.codes.indexOf(c)] ?? f.roots[0];
   const xsTrue = stationTrue(f, d.sx, d.dx, d.k, d.xtip, d.xsh), o = origin(f, d.dx, d.xsh);
-  const x1 = d.stations[d.stations.length - 1] + 0.45 * d.sx * f.spacing;
-  const pts: [number, number][] = [];
-  for (let x = (f.stop === 'tip' ? d.xsh : Math.max(d.xsh, d.dx)) + 0.01; x <= x1; x += 0.004) {
+  const shape = (xt: number, code: number[]) => code.reduce((p, c, i) => Math.min(p, root(c) + Math.max(Math.abs(xt - xsTrue[i]) - f.flat / 2, 0) * f.slope), 1);
+  let edge: { x: number; y: number; most: number; read: (i: number) => number; point: (y: number) => [number, number] }[] = [];
+  for (let x = (f.stop === 'tip' ? d.xsh : Math.max(d.xsh, d.dx)) + 0.01; x <= at[last] + 0.45 * d.sx * f.spacing; x += STEP) {
     const xm = x - o, den = d.sx - d.k * xm;
     if (den <= 0.1) continue;
-    const xt = xm / den;
-    let prof = 1.0;
-    for (let i = 0; i < f.pins; i++) prof = Math.min(prof, roots[i] + Math.max(Math.abs(xt - xsTrue[i]) - f.flat / 2, 0) * f.slope);
-    pts.push(toCrop(d, x, d.beta + (d.gamma * prof) / (1 + d.k * xt)));
+    const xt = xm / den, inCrop = (p: number) => toCrop(d, x, d.beta + (d.gamma * p) / (1 + d.k * xt));
+    const [X, Y] = inCrop(shape(xt, d.codes)), [backX, backY] = inCrop(0), y = interp(X, XS, top), moved = inCrop(shape(xt, codes))[1] - Y;
+    if (!isNaN(y)) edge.push({ x, y, most: Y + ABOVE, read: (i) => inCrop(root(d.codes[i]))[1], point: (v) => [X + ((v + moved - Y) * (backX - X)) / (backY - Y), v + moved] });
   }
-  return pts;
+  // The shoulder may lie a little nearer to the tip than it was read: the line starts below it.
+  let start = 0;
+  for (let i = 5; i < edge.length && edge[i].x < at[0] - half; i++) if (edge[i - 5].y - edge[i].y > FALL) start = i;
+  while (start + 1 < edge.length && edge[start].y - edge[start + 1].y > 1.5 * f.slope * STEP) start++;
+  edge = edge.slice(start).map((q) => ({ ...q, y: Math.min(q.y, q.most) }));
+  if (!edge.length) return [];
+  // By how much the trace misses the depths read, on both sides of every cut, is taken out on the way to the next one.
+  const miss = (x: number, i: number) => { const q = edge.reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a)); return q.read(i) - q.y; };
+  const before = at.map((x, i) => miss(x - kept, i)), after = at.map((x, i) => miss(x + kept, i));
+  return edge.map(({ x, y, read, point }) => {
+    const i = at.findIndex((v) => v > x), j = i < 0 ? last : i - 1; // the cuts on both sides
+    if (j >= 0 && x <= at[j] + kept) return point(read(j));
+    if (i >= 0 && x >= at[i] - kept) return point(read(i));
+    const way = i < 0 || j < 0 ? REACH : at[i] - at[j] - 2 * kept, left = (gone: number) => Math.max(1 - gone / way, 0) ** 2;
+    return point(y + (j < 0 ? 0 : after[j] * left(x - at[j] - kept)) + (i < 0 ? 0 : before[i] * left(at[i] - kept - x)));
+  });
 }
 
 /** Where the bottom of a cut of this depth at station i lies in the crop. */

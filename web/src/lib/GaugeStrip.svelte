@@ -1,9 +1,9 @@
 <script lang="ts">
-  // The straightened blade, drawn like a key gauge: decoded edge, traced edge and a depth ladder
-  // per cut. Tap a cut to select it; with a mouse, a rung can be clicked directly.
+  // The straightened blade, drawn like a key gauge: the traced edge, and per cut a depth ladder with its
+  // decoded depth in brass. Tap a cut to select it; with a mouse, a rung can be clicked directly.
   import { onMount } from 'svelte';
   import { CH, CW, XS, bhToCrop } from './geometry';
-  import { familyById, profilePoints, rootY, type Decode, stationCropX, shoulderCropX, tipCropX } from './decode';
+  import { familyById, rootY, type Decode, stationCropX, shoulderCropX, tipCropX } from './decode';
   import type { RGBAImage } from './image';
 
   interface Props {
@@ -62,14 +62,16 @@
     ctx.fillRect(0, 0, CW, CH);
     const lw = 1 / s;
 
-    // Traced edge.
+    // Traced edge, as far as it is read: only types placed from the tip need it traced to there.
+    const [x0, x1] = decode.stations.map((_, i) => stationCropX(decode, i)).slice(-2);
+    const from = shoulderCropX(decode) - 0.05, to = fam.stop === 'tip' ? Infinity : x1 + 0.45 * (x1 - x0);
     ctx.strokeStyle = '#1d1c1a';
     ctx.lineWidth = 1.4 * lw;
     ctx.setLineDash([4 * lw, 3 * lw]);
     ctx.beginPath();
     let pen = false;
     for (let u = 0; u < CW; u++) {
-      if (isNaN(top[u]) || XS[u] < shoulderCropX(decode) - 0.05) { pen = false; continue; }
+      if (isNaN(top[u]) || XS[u] < from || XS[u] > to) { pen = false; continue; }
       const [cu, cv] = bhToCrop(XS[u], top[u]);
       pen ? ctx.lineTo(cu, cv) : ctx.moveTo(cu, cv);
       pen = true;
@@ -99,13 +101,16 @@
         const [, v] = bhToCrop(x, ys[j]);
         const chosen = c === codes[i];
         const hov = hover && hover.i === i && hover.code === c;
-        ctx.strokeStyle = chosen ? '#8a5f17' : hov ? '#1d1c1a' : 'rgba(29, 28, 26, 0.5)';
-        ctx.lineWidth = (chosen ? 2.6 : 1) * lw;
         const half = (chosen ? 12 : 6) * lw;
-        ctx.beginPath();
-        ctx.moveTo(cu - half, v);
-        ctx.lineTo(cu + half, v);
-        ctx.stroke();
+        // The decoded depth in brass, with a dark rim to stand out on brass keys.
+        for (const [style, w] of chosen ? [['rgba(29, 28, 26, 0.85)', 5.4], ['#e0a94a', 3]] as const : [[hov ? '#1d1c1a' : 'rgba(29, 28, 26, 0.5)', 1]] as const) {
+          ctx.strokeStyle = style;
+          ctx.lineWidth = w * lw;
+          ctx.beginPath();
+          ctx.moveTo(cu - half, v);
+          ctx.lineTo(cu + half, v);
+          ctx.stroke();
+        }
       });
       ctx.font = `600 ${12 * lw}px 'IBM Plex Mono', ui-monospace, monospace`;
       ctx.textAlign = 'center';
@@ -113,18 +118,6 @@
       ctx.fillStyle = weak.includes(i) ? '#a14a22' : '#1d1c1a';
       ctx.fillText(String(i + 1), cu, vTop - 6 * lw);
     });
-
-    // Decoded edge.
-    const pts = profilePoints(decode, codes).map(([x, y]) => bhToCrop(x, y));
-    ctx.lineJoin = 'round';
-    // Dark halo first, so the brass line stays visible on brass keys.
-    for (const [style, w] of [['rgba(29, 28, 26, 0.85)', 4.6], ['#e0a94a', 2.2]] as const) {
-      ctx.strokeStyle = style;
-      ctx.lineWidth = w * lw;
-      ctx.beginPath();
-      pts.forEach(([u, v], i) => (i ? ctx.lineTo(u, v) : ctx.moveTo(u, v)));
-      ctx.stroke();
-    }
   });
 
   function locate(e: MouseEvent) {

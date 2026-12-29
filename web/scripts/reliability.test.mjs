@@ -141,6 +141,24 @@ function schlageEdge(XS, code, length, k = 0) {
   return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, looks: Array(2).fill([0.45, 0.45, ...Array(17).fill(0.1 / 17)]), front: true };
 }
 
+test('the drawn edge keeps to the depth of every cut, and to the traced edge between them', async (t) => {
+  const { decode, profilePoints, rootY, stationCropX } = await load(t, '/src/lib/decode.ts'), { XS } = await load(t, '/src/lib/geometry.ts');
+  const sharp = schlageEdge(XS, [5, 7, 4, 8, 6], 3.06), edge = { ...sharp, top: sharp.top.map((v, i) => (XS[i] > 0.7 ? Math.min(v, 0.82) : v)) }; // the ridges are worn off
+  const [d] = decode(edge, 'SC1');
+  assert.equal(d.codes.join(''), '57486');
+  const line = (codes) => { const p = profilePoints(d, codes, edge.top); return (x) => p.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a))[1]; };
+  const highest = (points, i) => Math.max(...points.filter(([x]) => x > stationCropX(d, i) && x < stationCropX(d, i + 1)).map(([, y]) => y));
+  const near = (a, b, by) => assert.ok(Math.abs(a - b) < by, `${a} is not ${b}`);
+  const read = line(d.codes), cut = (i) => stationCropX(d, i), traced = [...edge.top].map((y, i) => [XS[i], y]);
+  d.codes.forEach((c, i) => near(read(cut(i)), rootY(d, i, c), 0.002));
+  for (let i = 1; i < 4; i++) near(highest(profilePoints(d, d.codes, edge.top), i), highest(traced, i), 0.005);
+  for (const c of [2, 9]) { // an edited cut leaves the metal there and nowhere else
+    const edited = line(d.codes.with(3, c));
+    near(edited(cut(3)), rootY(d, 3, c), 0.002);
+    for (const i of [0, 1, 2, 4]) near(edited(cut(i)), read(cut(i)), 0.002);
+  }
+});
+
 test('digits on the head decide between codes the blade allows, and foreign ones change nothing', async (t) => {
   const { confidence, decode } = await load(t, '/src/lib/decode.ts');
   const { XS } = await load(t, '/src/lib/geometry.ts');

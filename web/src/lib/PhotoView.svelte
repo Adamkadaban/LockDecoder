@@ -6,7 +6,7 @@
   import { profilePoints, type Decode, stationCropX, tipCropX } from './decode';
 
   interface Props {
-    file: Blob; M: Affine; decode: Decode | null; codes: number[]; width: number; height: number;
+    file: Blob; M: Affine; top: Float64Array; decode: Decode | null; codes: number[]; width: number; height: number;
     selected?: number | null; weak?: number[];
     /** In the whole-photo view, a tap reads the key nearest the point (image px) instead. */
     onpick?: (x: number, y: number) => void;
@@ -15,7 +15,7 @@
     /** Only the photo, without the reading. */
     plain?: boolean;
   }
-  let { file, M, decode, codes, width, height, selected = null, weak = [], onpick, picking = false, pickNote = '', plain = false }: Props = $props();
+  let { file, M, top, decode, codes, width, height, selected = null, weak = [], onpick, picking = false, pickNote = '', plain = false }: Props = $props();
   const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
   let canvas: HTMLCanvasElement;
@@ -119,7 +119,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!decode || plain) return;
     const P = (x: number, y: number): [number, number] => [(x - xL) * s, (yT - y) * s];
-    const prof = profilePoints(decode, codes);
+    const prof = profilePoints(decode, codes, top);
     const pts = prof.map(([x, y]) => P(x, y));
     if (pts.length) {
       ctx.lineJoin = 'round';
