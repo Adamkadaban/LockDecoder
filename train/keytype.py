@@ -1,6 +1,6 @@
 """Name a key's maker from its head, and its type from its blade with the keyway and the proportions.
 
-usage: python keytype.py train OUT_DIR --data DIR[:N],... [--blades DIR[:N],...] [--steps 24000]
+usage: python keytype.py train OUT_DIR --data DIR[:N],... [--blades DIR[:N],...] [--steps 24000] [--init CKPT [--photos DIR,...]]
        python keytype.py predict CKPT CACHE_DIR=PHOTO_DIR ... --out TYPES.npz
        python keytype.py export CKPT OUT.onnx
 
@@ -58,14 +58,24 @@ def tensor(bgr):
     return ((bgr[..., ::-1].astype(np.float32) / 255 - MEAN) / STD).transpose(2, 0, 1)
 
 
-def model(ckpt=None):
+def widened(ckpt, m):
+    """The weights of a network that knew only the first of LOOKS, for m, with the outputs of the new types at the mean of the others."""
+    w = torch.load(ckpt, map_location="cpu")
+    for k, v in m.state_dict().items():
+        if w[k].shape != v.shape:
+            w[k] = torch.cat([w[k], w[k].mean(0, keepdim=True).expand(len(v) - len(w[k]), *v.shape[1:])])
+    return w
+
+
+def model(ckpt=None, types=len(LOOKS), drop=0.0):
     import timm
-    m = timm.create_model(ENCODER, pretrained=ckpt is None, num_classes=len(LOOKS), drop_path_rate=0.0 if ckpt else 0.1)
+    m = timm.create_model(ENCODER, pretrained=ckpt is None, num_classes=types, drop_path_rate=drop)
     if ckpt:
         m.load_state_dict(torch.load(ckpt, map_location="cpu"))
     return m
 
 
+KEEP = 8.0  # weight of staying with the old network's answers when more types are learned
 PAD = 28  # extra pixels around the cached crop, for the jitter
 OLD_HEADS = 0.3  # share of older renders among the heads
 # Share of keys centred on the shoulder of the cut edge, as crops are at first (pipeline.refine). On the other side of a KW10 it lies
@@ -74,6 +84,8 @@ AT_STEP = 0.7
 # BEST keys have no shoulder, so their crops start anywhere between the bow and the first deep cut: the share of them moved along
 # the blade in training, and how far at most (blade heights).
 ADRIFT = 0.6, 2.2
+# When more types are learned: the share of photos without labels, on which it has to answer as before, and among the rest that of the new types.
+PHOTOS, NEW = 0.3, 0.2
 COPIES = 0.1  # share of heads that are those of some copy, on top of the copies rendered
 STYLE_OF = {"kwikset3": "KW", "schlage5": "SC", "american": "AM"}  # heads of the older renders that are their maker's
 WORDS = ("KW1", "USA", "SC1", "ILCO", "Kwikset", "SCHLAGE", "AMERICAN", "LOCK", "MASTER", "DO NOT", "DUPLICATE", "C", "5", "H", "TOUGH GUARD",
@@ -108,6 +120,12 @@ def _cache(item):
     may = [np.array([same(k) == same(t) for k in LOOKS], np.float32) for same in (maker, blank)]
     plain = lab.get("head_style") == "generic"
     return dict(type=t, views=_jpgs(img, M), may=may, blade=real, head=not (blades and plain), plain=plain)
+
+
+def _photo(f):
+    """The views of a photo of which only the place of the blade is known (`M` in NAME.npz beside NAME.png, as in common.RealOutlines)."""
+    cv2.setNumThreads(1)
+    return dict(type="", views=_jpgs(cv2.imread(str(f.with_suffix(".png"))), np.load(f)["M"]), may=[np.zeros(len(LOOKS), np.float32)] * 2)
 
 
 def relief(img, maker, rng):
@@ -148,9 +166,9 @@ def relief(img, maker, rng):
 class Keys(torch.utils.data.Dataset):
     """Random views of heads and blades, every type equally often."""
 
-    def __init__(self, dirs, blades, steps, seed, workers=4):
+    def __init__(self, dirs, blades, steps, seed, workers=4, photos=(), known=0):
         from multiprocessing import Pool
-        files, self.n, self.seed = [], steps, seed
+        files, self.n, self.seed, self.known = [], steps, seed, known
         for d, only in [(d, False) for d in dirs] + [(d, True) for d in blades]:
             path, _, cap = d.partition(":")
             found = sorted(Path(path).glob("*.json"))
@@ -158,6 +176,7 @@ class Keys(torch.utils.data.Dataset):
             files += [(f, only) for f in found[: int(cap) if cap else None]]
         with Pool(workers) as p:
             self.items = [c for c in p.map(_cache, files, chunksize=16) if c]
+            self.photos = p.map(_photo, [f for d in photos for f in sorted(Path(d).glob("*.npz"))], chunksize=8)
         self.blades = [[c for c in self.items if c["type"] == k and c["blade"]] for k in LOOKS]
         self.heads = [[c for c in v if c["head"]] for v in self.blades]
         self.old = [c for c in self.items if not c["blade"]]
@@ -170,12 +189,16 @@ class Keys(torch.utils.data.Dataset):
         cv2.setNumThreads(1)
         rng, r = random.Random(self.seed * 10**7 + i), np.random.default_rng(self.seed * 10**7 + i)
         head = rng.random() < 0.5
-        if head and self.old and rng.random() < OLD_HEADS:
+        if self.photos and rng.random() < PHOTOS:
+            key = rng.choice(self.photos)
+        elif self.known and rng.random() < NEW:
+            key = rng.choice(rng.choice((self.heads if head else self.blades)[self.known:]))
+        elif head and self.old and rng.random() < OLD_HEADS:
             key = rng.choice(self.old)
         else:
             key = rng.choice(rng.choice(self.heads if head else self.blades))
-        img = cv2.imdecode((rng.choice(self.plain) if head and rng.random() < COPIES else key)["views"][0 if head else 1], cv2.IMREAD_COLOR)
-        if head and rng.random() < 0.5:
+        img = cv2.imdecode((rng.choice(self.plain) if head and key["type"] and rng.random() < COPIES else key)["views"][0 if head else 1], cv2.IMREAD_COLOR)
+        if head and key["type"] and rng.random() < 0.5:
             img = relief(img, key["type"][:2], rng)
         a, s = np.radians(rng.gauss(0, 1.6)), np.exp(rng.gauss(0, 0.05))
         J = np.array([[s * np.cos(a), -s * np.sin(a) + rng.gauss(0, 0.03)], [s * np.sin(a), s * np.exp(rng.gauss(0, 0.03)) * np.cos(a)]])
@@ -204,10 +227,15 @@ def probs(m, keys, device="cuda"):
 def train(a):
     torch.manual_seed(a.seed)
     torch.multiprocessing.set_sharing_strategy("file_system")
-    ds = Keys(a.data.split(","), a.blades.split(",") if a.blades else [], a.steps * a.bs, a.seed, a.workers)
+    known = len(torch.load(a.init, map_location="cpu")["head.fc.bias"]) if a.init else 0
+    ds = Keys(a.data.split(","), a.blades.split(",") if a.blades else [], a.steps * a.bs, a.seed, a.workers, a.photos.split(",") if a.photos else [], known)
     print({k: (len(h), len(b)) for k, h, b in zip(LOOKS, ds.heads, ds.blades)}, "older heads", len(ds.old), flush=True)
     dl = torch.utils.data.DataLoader(ds, a.bs, num_workers=a.workers, pin_memory=True)
-    m = model().cuda()
+    m = model(drop=0.0 if a.init else 0.1)
+    if a.init:
+        m.load_state_dict(widened(a.init, m))
+        old = model(a.init, known).cuda().eval()
+    m = m.cuda()
     mean = {k: v.detach().clone() for k, v in m.state_dict().items()}  # weights averaged over the last steps
     opt = torch.optim.AdamW(m.parameters(), a.lr, weight_decay=0.05)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, a.steps, pct_start=0.1)
@@ -217,7 +245,14 @@ def train(a):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             z = m(x.cuda(non_blocking=True)).float().log_softmax(1)
         # Of a key that may be of several types only the sum of their probabilities counts. A tenth of the answer is shared by all.
-        loss = -(0.9 * (z + y.log()).logsumexp(1) + 0.1 * z.mean(1)).mean()
+        new = y[:, known:].sum(1) > 0
+        loss = -(0.9 * (z[new] + y[new].log()).logsumexp(1) + 0.1 * z[new].mean(1)).sum()
+        if known:  # what the old network knows is answered as it does, with next to nothing for the new types
+            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+                was = old(x.cuda(non_blocking=True)).float().softmax(1)
+            was = torch.cat([was * 0.995, was.new_full((len(was), len(LOOKS) - known), 0.005 / (len(LOOKS) - known))], 1)
+            loss = loss + KEEP * (was * (was.log() - z))[~new].sum()
+        loss = loss / len(y)
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
@@ -261,6 +296,8 @@ if __name__ == "__main__":
     p.add_argument("out")
     p.add_argument("--data", required=True)
     p.add_argument("--blades", default="", help="sets of whose keys with no maker's bow only the blade is used")
+    p.add_argument("--init", default="", help="start from this network and learn only the types it does not know")
+    p.add_argument("--photos", default="", help="photos without labels on which it has to answer as before")
     for k, v in (("steps", 24000), ("bs", 48), ("seed", 0), ("workers", 5), ("lr", 4e-4)):
         p.add_argument(f"--{k}", type=type(v), default=v)
     p = sub.add_parser("predict")

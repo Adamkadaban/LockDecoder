@@ -15,7 +15,7 @@ def main():
     base, tuned, w, out = Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), Path(sys.argv[4])
     a, b = (torch.load(p, map_location="cpu") for p in (base, tuned))
     out.mkdir(parents=True, exist_ok=True)
-    torch.save({k: a[k] * (1 - w) + b[k] * w if a[k].is_floating_point() else b[k] for k in a}, out / "last.pt")
+    torch.save({k: a[k] * (1 - w) + v * w if v.is_floating_point() else v for k, v in b.items()}, out / "last.pt")
     cfg = tuned.with_name("config.json")
     if cfg.exists():
         shutil.copy(cfg, out / "config.json")
