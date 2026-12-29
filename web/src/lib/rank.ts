@@ -1,6 +1,7 @@
 // Choose between the codes that fit a traced edge, and between key types. Mirrors train/rank.py (see its
 // description): every plausible code is scored on how well its shape fits and on what up to two rulers
 // say about its depth, and the best code of every type competes with those of the other types.
+import { coreViews, getCore } from './core';
 import { CW, PX, XS } from './geometry';
 import type { Family, Ruled, View } from './decode';
 import type { Geometry, Seen } from './dp';
@@ -9,19 +10,19 @@ import type { StampCandidate } from './stamp';
 // Fitted by train/fit_rank.py, in the order of FEATURES and TYPE_FEATURES in rank.py.
 export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, -1.004, -0.138];
 export const TYPE_WEIGHTS = [0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100];
-/** Steps each ruler reads too deep at the true code, per maker: the uncut blade, then the ruler network on a key seen from
+/** Steps by which each ruler has the edge above the true code, per maker: the uncut blade, then the ruler network on a key seen from
  * the back and from the front. */
-const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
+const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00], NA: [0.00, 0.50, 0.50] };
 /** Share of a step by which deep cuts read shallower than they are, per step of depth. */
 const CONTRAST = -0.025;
 /** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest, 3 a look-alike of one of those. */
-const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3 };
+const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3, Y1B: 3, Y2B: 3, NA5: 3 };
 /** No looks rule a type out: copies come with off-brand heads. */
 const LOOKS_FLOOR = 0.02;
 /** The types the network that looks at the head and the blade tells apart, in the order of its output (train/keytype.py). */
 export const LOOKS = ['SC1', 'SC4', 'KW1', 'KW10', 'Y1', 'Y2', 'WR5', 'M1', 'SA', 'AR', 'AM', 'AM5', 'BEST7', 'SA5', 'WR6', 'CR6', 'KW1P', 'LW4', 'LW5'];
 /** Keys that look alike before they are cut. */
-const SAME_BLANK: Record<string, string> = { KW1P: 'KW1', LSA5: 'SA5' };
+const SAME_BLANK: Record<string, string> = { KW1P: 'KW1', LSA5: 'SA5', Y1B: 'Y1', Y2B: 'Y2' };
 /** The type whose blank a type is cut on, and whose head its keys have: the maker, by the first letters. */
 const blank = (id: string) => SAME_BLANK[id] ?? id, maker = (id: string) => blank(id).slice(0, id[0] === 'Y' ? 1 : 2);
 
@@ -34,6 +35,9 @@ const NEGLIGIBLE = 12;
 const FLATS = [0.6, 0.9, 1.2, 1.5, 1.9];
 const SIDES = [0.74, 0.8, 0.87, 0.94, 1.0, 1.08];
 const BLURS = [0, 0.018, 0.035], BLUR_COST = [0, 0.1, 0.3];
+const CUTTERS = FLATS.flatMap((flat) => SIDES.map((side) => ({ flat, side, cost: Math.log(flat / 1.1) ** 2 + 12 * Math.log(side / 0.97) ** 2 })));
+/** What one column can add to the misfit at most, and the unit it is counted in. */
+const COLUMN_MOST = 0.0025, MISFIT_UNIT = 2 * 0.012 ** 2 * 8;
 const KERNELS = BLURS.map((b) => {
   if (!b) return null;
   const s = b * PX, r = Math.floor(4 * s + 0.5), k = new Float64Array(2 * r + 1);
@@ -127,23 +131,34 @@ function measure(f: Family, v: View, p: Align, geo: Geometry): Measured {
   return { m: at.map((q) => (q.length > 1 ? median(q) : NaN)), act, xt: xs, n, st };
 }
 
+export const OPTIMIZED = 12;
+
 /** Misfit of the traced edge against the best edge one cutter can leave at these depths. */
 function profile(f: Family, r: number[], M: Measured): number {
-  const { st, act, xt } = M, P = st.length, idx: number[] = [];
-  for (let i = 0; i < M.n; i++) if (xt[i] > st[0] - 0.3 && xt[i] < st[P - 1] + 0.12) idx.push(i);
-  const n = idx.length;
+  const { st, act, xt } = M, P = st.length, core = getCore(), views = core && coreViews(core), v = views?.f;
+  const X = v ? v.mXt : new Float64Array(M.n), A = v ? v.mAct : new Float64Array(M.n);
+  let n = 0;
+  for (let i = 0; i < M.n; i++) if (xt[i] > st[0] - 0.3 && xt[i] < st[P - 1] + 0.12) { X[n] = xt[i]; A[n++] = act[i]; }
   if (n <= 40) return 10;
+  if (!core || !views || !v) return Math.min(shapeMisfit(f, r, st, X, A, n) / 6, 20);
+  v.mSt.set(st);
+  v.mRoot.set(r);
+  CUTTERS.forEach(({ flat, side, cost }, i) => { v.mHalf[i] = (f.flat * flat) / 2; v.mSlope[i] = f.slope * side; v.mCost[i] = cost; });
+  if (!views.i.mTaps[1]) KERNELS.forEach((k, b) => { v.mBlur[b] = BLUR_COST[b]; if (k) { v.mKern.set(k, b * 64); views.i.mTaps[b] = k.length; } });
+  return Math.min(core.misfit(n, P, CUTTERS.length, KERNELS.length, COLUMN_MOST, MISFIT_UNIT) / 6, 20);
+}
+
+/** The least misfit over all cutters and blurs, in TypeScript (also the reference for misfit in wasm/dpcore.c). */
+function shapeMisfit(f: Family, r: number[], st: number[], X: Float64Array, A: Float64Array, n: number): number {
   const E = new Float64Array(n), B = new Float64Array(n);
   let best = Infinity;
-  for (const flat of FLATS) for (const side of SIDES) {
+  for (const { flat, side, cost } of CUTTERS) {
     const half = (f.flat * flat) / 2, slope = f.slope * side;
     for (let i = 0; i < n; i++) {
       let e = 1;
-      const x = xt[idx[i]];
-      for (let j = 0; j < P; j++) { const v = r[j] + Math.max(Math.abs(x - st[j]) - half, 0) * slope; if (v < e) e = v; }
+      for (let j = 0; j < st.length; j++) { const v = r[j] + Math.max(Math.abs(X[i] - st[j]) - half, 0) * slope; if (v < e) e = v; }
       E[i] = e;
     }
-    const cost = Math.log(flat / 1.1) ** 2 + 12 * Math.log(side / 0.97) ** 2;
     for (let b = 0; b < KERNELS.length; b++) {
       const k = KERNELS[b];
       let S = E;
@@ -157,14 +172,34 @@ function profile(f: Family, r: number[], M: Measured): number {
         }
       }
       let ea = 0, ee = 0;
-      for (let i = 0; i < n; i++) { ea += S[i] * act[idx[i]]; ee += S[i] * S[i]; }
+      for (let i = 0; i < n; i++) { ea += S[i] * A[i]; ee += S[i] * S[i]; }
       const q = ea / ee;
       let sum = 0;
-      for (let i = 0; i < n; i++) { const d = act[idx[i]] - q * S[i]; sum += Math.min(d * d, 0.0025); }
-      best = Math.min(best, sum / (2 * 0.012 ** 2 * 8) + cost + BLUR_COST[b]);
+      for (let i = 0; i < n; i++) { const d = A[i] - q * S[i]; sum += Math.min(d * d, COLUMN_MOST); }
+      best = Math.min(best, sum / MISFIT_UNIT + cost + BLUR_COST[b]);
     }
   }
-  return Math.min(best / 6, 20);
+  return best;
+}
+
+/** How many times as fast WebAssembly does the same work as JavaScript here. More than OPTIMIZED times means that the browser runs
+ * JavaScript without its optimizing compiler, as Chrome does where "JavaScript optimization & security" is set to security. */
+export function wasmGain(): number {
+  const f = { flat: 0.1, slope: 1 } as Family, n = 400, st = [0.7, 1.15, 1.6, 2.05, 2.5], r = [0.9, 0.7, 0.8, 0.6, 0.7];
+  const xt = Float64Array.from({ length: n }, (_, i) => 0.45 + i * 0.005), act = xt.map((x) => 0.75 + 0.2 * Math.sin(9 * x));
+  const M: Measured = { m: [], act, xt, n, st };
+  const speed = (work: () => void) => {
+    let runs = 0, ms = 0;
+    for (const t = performance.now(); ms < 8; ms = performance.now() - t) { work(); runs++; } // some browsers' clocks only count whole milliseconds
+    return runs / ms;
+  };
+  // An optimizing compiler that has much else to do may take a while, so JavaScript that seems slow gets more time.
+  let js = 0, wasm = 0;
+  for (let i = 0, end = performance.now() + 600; i < 3 || (wasm > OPTIMIZED * js && performance.now() < end); i++) {
+    js = Math.max(js, speed(() => shapeMisfit(f, r, st, xt, act, n)));
+    wasm = Math.max(wasm, speed(() => profile(f, r, M)));
+  }
+  return wasm / js;
 }
 
 /** What the search saw, whole-key shifts of its best, single-cut changes, and codes read off the cut heights. */
@@ -217,7 +252,7 @@ function rulerHeights(f: Family, X: Float64Array, Y: Float64Array): { d: number;
   return out;
 }
 
-/** Depth steps by which the edge lies below a code, by the ruler, and how much that differs between the cuts. */
+/** Depth steps by which the edge lies above a code, by the ruler, and how much that differs between the cuts. */
 function rulerDepth(f: Family, rows: { d: number; m: number[] }[], roots: number[]): [number, number] {
   let best = Infinity, at = 0, spread = 0;
   for (const { d, m } of rows) {
@@ -331,7 +366,7 @@ export function looksScores(f: Family, p: number[][] | null | undefined): number
   return p?.map((row, view) => {
     const group = view ? blank : maker, q = new Map<string, number>();
     LOOKS.forEach((id, i) => q.set(group(id), (q.get(group(id)) ?? 0) + row[i]));
-    return Math.log(Math.max(q.get(group(f.id))!, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
+    return Math.log(Math.max(q.get(group(f.id)) ?? 0, LOOKS_FLOOR) / Math.max(...q.values(), LOOKS_FLOOR));
   }) ?? [0, 0];
 }
 

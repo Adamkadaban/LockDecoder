@@ -11,7 +11,7 @@ const root = new URL('..', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'dpcore-'));
 const out = join(dir, 'dpcore.wasm');
 const exports = ['dp_core', 'p_colH', 'p_colXt', 'p_colP', 'p_xst', 'p_roots', 'p_sIdx', 'p_codes', 'p_GA', 'p_GB', 'p_GT', 'p_pen',
-  'p_outIdx', 'get_outG'];
+  'p_outIdx', 'get_outG', 'misfit', 'p_mAct', 'p_mXt', 'p_mSt', 'p_mRoot', 'p_mHalf', 'p_mSlope', 'p_mCost', 'p_mKern', 'p_mBlur', 'p_mTaps'];
 try {
   execFileSync(process.env.CLANG ?? 'clang', [
     '--target=wasm32', '-O3', '-msimd128', '-ffp-contract=off', '-nostdlib', '-fno-builtin',

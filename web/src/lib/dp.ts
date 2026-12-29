@@ -8,7 +8,7 @@
 // (independent of the datum) and two lookups per datum. The alignment is searched coarse to fine.
 import { CW, XS } from './geometry';
 import type { Family } from './decode';
-import { DPCORE_WASM } from './dpcore.wasm';
+import { type Core, coreViews, getCore } from './core';
 
 export interface Geometry {
   stationX(f: Family, sx: number, dx: number, k: number, xtip: number, xsh: number): number[];
@@ -51,46 +51,6 @@ export function setNoPlateau(on: boolean): void {
 }
 
 export interface DpFit { err: number; idx: number[]; a: number; beta: number }
-
-// The Viterbi pass in WebAssembly with SIMD (wasm/dpcore.c): same arithmetic as the JavaScript below,
-// several times faster. Instantiated on first use, in a worker or Node; null where unavailable.
-interface Core {
-  run: (n: number, P: number, D: number, G: number, macs: number, hf: number, slope: number, over: number) => number;
-  mem: WebAssembly.Memory; ptr: Record<string, number>; outG: () => number;
-}
-let core: Core | null | undefined;
-let useWasm = true;
-/** For tests: run the JavaScript pass instead of WebAssembly. */
-export function setWasm(on: boolean): void { useWasm = on; }
-export function wasmActive(): boolean { return useWasm && getCore() !== null; }
-function getCore(): Core | null {
-  if (core !== undefined) return core;
-  try {
-    const bytes = Uint8Array.from(atob(DPCORE_WASM), (ch) => ch.charCodeAt(0));
-    const ex = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports as any;
-    const ptr: Record<string, number> = {};
-    for (const k of ['colH', 'colXt', 'colP', 'xst', 'roots', 'sIdx', 'codes', 'GA', 'GB', 'GT', 'pen', 'outIdx']) ptr[k] = ex[`p_${k}`]();
-    core = { run: ex.dp_core, mem: ex.memory, ptr, outG: ex.get_outG };
-  } catch {
-    core = null;
-  }
-  return core;
-}
-
-// Views of the core's input arrays, remade when its memory grows (the old buffer is detached).
-interface Views { buf: ArrayBuffer; f: Record<string, Float64Array>; i: Record<string, Int32Array> }
-let views: Views | null = null;
-function coreViews(c: Core): Views {
-  if (views && views.buf === c.mem.buffer) return views;
-  const buf = c.mem.buffer;
-  const f: Record<string, Float64Array> = {}, i: Record<string, Int32Array> = {};
-  for (const k of ['colH', 'colXt', 'colP']) f[k] = new Float64Array(buf, c.ptr[k], 1024);
-  for (const k of ['GA', 'GB', 'GT', 'pen']) f[k] = new Float64Array(buf, c.ptr[k], 2048);
-  for (const k of ['xst', 'roots']) f[k] = new Float64Array(buf, c.ptr[k], 32);
-  for (const k of ['sIdx', 'codes', 'outIdx']) i[k] = new Int32Array(buf, c.ptr[k], 32);
-  views = { buf, f, i };
-  return views;
-}
 
 /** Runs the core; dpFit has written the columns and datums straight into its memory. */
 function wasmFit(c: Core, n: number, P: number, D: number, G: number, xst: number[], sIdx: Int32Array,
@@ -154,7 +114,7 @@ export function dpFit(f: Family, h: Float64Array, xtip: number, xsh: number, sx:
   let anyCols = 0;
   while (anyCols < nValid && XS[validAll[anyCols]] < hiX) anyCols++;
   if (anyCols < 20) return null;
-  const c = useWasm ? getCore() : null;
+  const c = getCore();
   const v = c ? coreViews(c) : null;
   const cH = v ? v.f.colH : colH, cXt = v ? v.f.colXt : colXt, cP = v ? v.f.colP : colP;
   let n = 0;
