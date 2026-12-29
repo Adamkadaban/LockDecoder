@@ -7,6 +7,8 @@ import {
   letterboxAffine,
 } from './geometry';
 import { type RGBAImage, bitmapToImage, letterbox, shrink, toTensor, warpCrop } from './image';
+import { DownloadError, Files, setVisible } from './files';
+import { OPTIMIZED, wasmGain } from './rank';
 import { createSession, runSession } from './ortQueue';
 import { layRuler } from './ruler';
 import { KEY_VIEWS, StampReader, type StampCandidate, headCrop, keyCrop } from './stamp';
@@ -35,41 +37,81 @@ let backend = 'wasm';
 const initTimings: Record<string, number> = {};
 const stampReader = new StampReader();
 
-async function init(base: string, forceWasm = false) {
-  ort.env.wasm.wasmPaths = `${base}ort/`;
-  const hasGPU = !forceWasm && typeof navigator !== 'undefined' && 'gpu' in navigator && !!(await (navigator as any).gpu?.requestAdapter?.());
-  const providers = hasGPU ? ['webgpu', 'wasm'] : ['wasm'];
-  backend = hasGPU ? 'webgpu' : 'wasm';
-  // Severity 3 keeps ORT's errors but drops its warnings: on WebGPU every session warns, as a console
-  // error, that shape ops run on the CPU, which is by design.
-  const opts: ort.InferenceSession.SessionOptions = { executionProviders: providers, graphOptimizationLevel: 'all', logSeverityLevel: 3 };
-  const progress = (name: string) => (p: number) => postMessage({ type: 'progress', name, p });
-  const [locBuf, readBuf, typeBuf, rulerBuf] = await Promise.all([
-    fetchWithProgress(`${base}models/locator.onnx`, progress('locator')),
-    fetchWithProgress(`${base}models/reader.onnx`, progress('reader')),
-    fetchWithProgress(`${base}models/keytype.onnx`, () => {}),
-    fetchWithProgress(`${base}models/ruler.onnx`, progress('ruler')),
-  ]);
+type Provider = 'webgpu' | 'wasm';
+// Severity 3 keeps ORT's errors but drops its warnings: on WebGPU every session warns, as a console
+// error, that shape ops run on the CPU, which is by design.
+const options = (on: Provider): ort.InferenceSession.SessionOptions => ({ executionProviders: on === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
+  graphOptimizationLevel: 'all', logSeverityLevel: 3 });
+const blank = (...dims: number[]) => ({ input: new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b)), dims) });
+
+/** A read faster than this (ms) on the GPU is fast enough not to try the CPU. */
+const GPU_FAST = 600;
+
+/** The reader on the GPU, or on the CPU where that is faster: the GPUs of some phones take twice as long. */
+async function onFaster(model: Uint8Array): Promise<{ on: Provider; session: ort.InferenceSession }> {
+  const read = async (on: Provider) => {
+    const session = await createSession(model, options(on));
+    try {
+      await runSession(session, blank(1, 3, CH, CW)); // compiles the shaders
+      const t = performance.now();
+      await runSession(session, blank(1, 3, CH, CW));
+      return { on, session, ms: performance.now() - t };
+    } catch (e) {
+      session.release().catch(() => {});
+      throw e;
+    }
+  };
+  const gpu = await read('webgpu');
+  if (gpu.ms < GPU_FAST) return gpu;
+  const cpu = await read('wasm').catch(() => null); // for want of memory, say: then the GPU has to do
+  if (!cpu) return gpu;
+  const [best, other] = cpu.ms < 0.9 * gpu.ms ? [cpu, gpu] : [gpu, cpu];
+  await other.session.release();
+  return best;
+}
+
+/** Loads the networks, each as soon as its file is there. `remembered` is what an earlier visit found out about onFaster. */
+async function init(base: string, forceWasm: boolean, remembered: string | null, threads?: number): Promise<string | undefined> {
+  const files = new Files(base, (p) => postMessage({ type: 'progress', ...p })), names = ['ort', 'reader', 'locator', 'ruler', 'keytype'];
+  files.expect(names);
+  const [runtime, readBuf, locBuf, rulerBuf, typeBuf] = names.map((n) => files.get(n));
+  for (const f of [runtime, readBuf, locBuf, rulerBuf, typeBuf]) f.catch(() => {}); // each is awaited in its turn below
+  if (threads) ort.env.wasm.numThreads = threads;
+  const mjs = `${base}ort/ort-wasm-simd-threaded.asyncify.mjs`;
+  ort.env.wasm.wasmPaths = { mjs };
+  ort.env.wasm.wasmBinary = (await runtime).buffer;
+  // The runtime loads this by itself, but would not say why it failed.
+  await import(/* @vite-ignore */ mjs).catch(async () => { throw new DownloadError((await fetch(mjs).catch(() => null))?.status === 404); });
+  const adapter = forceWasm || typeof navigator === 'undefined' ? null : await (navigator as any).gpu?.requestAdapter?.();
+  const gain = wasmGain(), slow = gain > OPTIMIZED; // the browser's JavaScript optimizer is off
+  postMessage({ type: 'gain', gain, slow });
+  // How fast each is depends on the GPU and on whether the browser optimizes code.
+  const { vendor = '', architecture = '', device = '' } = adapter?.info ?? {}, here = [vendor, architecture, device, slow].join(), known = remembered?.split('|');
+  const start = performance.now(), model = await readBuf;
   let t = performance.now();
-  locator = await createSession(locBuf, opts);
-  reader = await createSession(readBuf, opts);
-  keytype = await createSession(typeBuf, opts);
-  rulerModel = await createSession(rulerBuf, opts);
-  initTimings.sessions = performance.now() - t;
-  // One run of each model on a blank input compiles the GPU shaders now, while the photo is being
+  backend = !adapter ? 'wasm' : known?.[0] === here ? known[1] : 'webgpu'; // also what a failure below is put down to
+  if (adapter && known?.[0] !== here) ({ on: backend, session: reader } = await onFaster(model));
+  const opts = options(backend as Provider);
+  // One run of each network on a blank input compiles the GPU shaders now, while the photo is being
   // taken, instead of during the first decode.
-  t = performance.now();
-  await runSession(locator, { input: new ort.Tensor('float32', new Float32Array(3 * LOC_SIZE * LOC_SIZE), [1, 3, LOC_SIZE, LOC_SIZE]) });
-  await runSession(reader, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
-  await runSession(rulerModel, { input: new ort.Tensor('float32', new Float32Array(3 * CH * CW), [1, 3, CH, CW]) });
+  if (!reader) await runSession((reader = await createSession(model, opts)), blank(1, 3, CH, CW));
+  initTimings.reader = performance.now() - t;
+  locator = await createSession(await locBuf, opts);
+  await runSession(locator, blank(1, 3, LOC_SIZE, LOC_SIZE));
+  rulerModel = await createSession(await rulerBuf, opts);
+  await runSession(rulerModel, blank(1, 3, CH, CW));
+  keytype = await createSession(await typeBuf, opts);
   await readLooks({ data: new Uint8ClampedArray(4), width: 1, height: 1 }, [0.1, 0, 0, 0, 0.1, 0]);
-  initTimings.warmup = performance.now() - t;
+  initTimings.networks = performance.now() - start;
   // The stamped-code reader is optional: it loads after the decoder is ready. A photo read while it
   // is still loading waits for it at the stamp step (see run); if it fails to load, photos are
   // decoded without it.
-  stampLoading = Promise.all([fetchWithProgress(`${base}models/stamp_det.onnx`, () => {}), fetchWithProgress(`${base}models/stamp_rec.onnx`, () => {})])
+  const more = new Files(base);
+  stampLoading = Promise.all([more.get('stamp_det'), more.get('stamp_rec')])
     .then(([det, rec]) => stampReader.load(det, rec, opts))
     .catch(() => {});
+  stampLoading.then(() => more.tidy()).catch(() => {});
+  return adapter ? `${here}|${backend}` : undefined;
 }
 
 let stampLoading: Promise<void> = Promise.resolve();
@@ -77,27 +119,6 @@ let stampLoading: Promise<void> = Promise.resolve();
 // meantime, so the wait rarely adds time; without it, the same photo read in the first seconds after
 // the page opens could get a different answer.
 const STAMP_LOAD_WAIT_MS = 10000;
-
-async function fetchWithProgress(url: string, onp: (p: number) => void): Promise<Uint8Array> {
-  const res = await fetch(url);
-  if (!res.ok || !res.body) throw new Error(`Failed to load ${url}`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    if (total) onp(got / total);
-  }
-  const out = new Uint8Array(got);
-  let o = 0;
-  for (const c of chunks) { out.set(c, o); o += c.length; }
-  onp(1);
-  return out;
-}
 
 function sigmoid(x: number) { return 1 / (1 + Math.exp(-x)); }
 
@@ -510,14 +531,16 @@ async function readPlace(photo: number, pts: Pt[], wantTail: boolean): Promise<R
   return { ...(await measure(img, M, wantTail)), stamp: await readStamp(img, M) };
 }
 
-let ready: Promise<void> | null = null;
+let ready: Promise<string | undefined> | null = null;
 self.onmessage = async (e: MessageEvent) => {
   const msg = e.data;
+  if (msg.type === 'visible') return setVisible(msg.on);
   try {
     if (msg.type === 'init') {
-      ready = init(msg.base, !!msg.forceWasm);
-      await ready;
-      postMessage({ type: 'ready', backend, initTimings });
+      setVisible(msg.visible !== false);
+      ready = init(msg.base, !!msg.forceWasm, msg.remembered ?? null, msg.threads);
+      const remember = await ready;
+      postMessage({ type: 'ready', backend, initTimings, remember });
     } else if (msg.type === 'run') {
       await ready;
       const res = await run(msg.bitmap, msg.id, msg.wantTail, msg.focus);
@@ -533,7 +556,8 @@ self.onmessage = async (e: MessageEvent) => {
       postMessage({ type: 'result', id: msg.id, result: await readPlace(msg.photo, msg.pts, msg.wantTail) });
     }
   } catch (err: any) {
-    postMessage({ type: 'error', id: msg.id, message: String(err?.message ?? err), backend });
+    const kind = err instanceof DownloadError ? (err.gone ? 'gone' : 'download') : undefined;
+    postMessage({ type: 'error', id: msg.id, message: String(err?.message ?? err), backend, kind });
   }
 };
 

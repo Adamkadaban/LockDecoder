@@ -21,7 +21,7 @@ for (const [vw, vh, tag, mobile] of [[1360, 900, 'desktop', false], [390, 844, '
   await page.waitForTimeout(300);
   for (const [name, file] of cases) {
     await page.setInputFiles('input[type=file]:not([capture])', file);
-    await page.waitForSelector('.code, .problem', { timeout: 300000 });
+    await page.waitForSelector('.code, .problem, .unread', { timeout: 300000 });
     await page.waitForTimeout(900);
     await page.screenshot({ path: `${outDir}/${tag}_2_${name}.png`, fullPage: true });
     const code = await page.evaluate(() => document.querySelector('.code')?.textContent?.replace(/[▲▼\s]/g, '') ?? 'none');

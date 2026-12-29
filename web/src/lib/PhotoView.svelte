@@ -12,8 +12,10 @@
     onpick?: (x: number, y: number) => void;
     picking?: boolean;
     pickNote?: string;
+    /** Only the photo, without the reading. */
+    plain?: boolean;
   }
-  let { file, M, decode, codes, width, height, selected = null, weak = [], onpick, picking = false, pickNote = '' }: Props = $props();
+  let { file, M, decode, codes, width, height, selected = null, weak = [], onpick, picking = false, pickNote = '', plain = false }: Props = $props();
   const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
   let canvas: HTMLCanvasElement;
@@ -115,7 +117,7 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(bitmap, 0, 0, bitmap.width / sxB, bitmap.height / syB);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (!decode) return;
+    if (!decode || plain) return;
     const P = (x: number, y: number): [number, number] => [(x - xL) * s, (yT - y) * s];
     const prof = profilePoints(decode, codes);
     const pts = prof.map(([x, y]) => P(x, y));

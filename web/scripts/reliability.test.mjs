@@ -342,3 +342,178 @@ test('a read that crashes on the GPU is read again on the CPU, which later photo
   await assert.rejects(client.run(photo), /out of memory/);
   assert.equal(workers.length, 2);
 });
+
+/** Inference workers that do as told: `start` and `read` get the worker, how many there are and what it was asked, and make it
+ * answer, die or keep silent. */
+function inferenceWorkers(t, start, read) {
+  const workers = [];
+  class InferWorker {
+    constructor() { workers.push(this); }
+    postMessage(msg) {
+      if (msg.type === 'init') queueMicrotask(() => start(this, workers.length, msg));
+      else if (msg.type !== 'visible') queueMicrotask(() => read(this, workers.length, msg));
+    }
+    ready(backend) { this.onmessage({ data: { type: 'ready', backend } }); }
+    found(id) { this.onmessage({ data: { type: 'result', id, result: { found: false, decodes: [], timings: {}, backend: 'wasm' } } }); }
+    die() { if (!this.terminated) this.onerror({ message: 'worker stopped' }); }
+    terminate() { this.terminated = true; }
+  }
+  stubGlobals(t, { Worker: InferWorker, location: new URL('http://localhost/'), createImageBitmap: async (file) => { if (!file.size) throw new Error('no photo'); return {}; } });
+  return workers;
+}
+const PHOTO = new Blob(['photo']);
+
+test('a decoder that does not start on the GPU starts on the CPU, and reads the photo that waits for it', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const workers = inferenceWorkers(t, (w, n) => (n === 1 ? w.onmessage({ data: { type: 'error', message: 'no device', backend: 'webgpu' } }) : w.ready('wasm')), (w, n, { id }) => w.found(id));
+  const client = new Decoder(), states = [];
+  client.on((m) => { if (m.type === 'state') states.push(m.state); });
+  assert.equal((await client.run(PHOTO)).backend, 'wasm');
+  assert.equal(await client.ready, 'wasm');
+  assert.deepEqual(states, ['ready']);
+  assert.equal(workers.length, 2);
+});
+
+test('a decoder that starts neither on the GPU nor on the CPU is given up', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const workers = inferenceWorkers(t, (w) => w.onmessage({ data: { type: 'error', message: 'out of memory', backend: 'wasm' } }), () => {});
+  await assert.rejects(new Decoder().run(PHOTO), /out of memory/);
+  assert.equal(workers.length, 2);
+});
+
+test('the key type can be changed when the networks are gone', async (t) => {
+  const { Decoder } = await loadClient(t);
+  const workers = inferenceWorkers(t, (w, n) => { if (n === 1) w.ready('wasm'); }, (w, n, { id }) => w.onmessage({ data: { id, readings: reading('SC1', [1, 2, 3, 4, 5], 0) } }));
+  const client = new Decoder();
+  await client.ready;
+  workers[0].die();
+  assert.equal((await client.redecode({ edges: {}, stamp: [] }, 'SC1')).decodes[0].codes.join(''), '12345');
+});
+
+test('a decoder that dies without a word while it starts is given up', async (t) => {
+  const { Decoder } = await loadClient(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  inferenceWorkers(t, (w, n) => { if (n > 1) w.ready('wasm'); }, () => {});
+  const client = new Decoder();
+  t.mock.timers.tick(121_000);
+  assert.equal(await client.ready, 'wasm');
+});
+
+test('a file that is no photo is told while the decoder is still loading', async (t) => {
+  const { Decoder } = await loadClient(t);
+  inferenceWorkers(t, () => {}, () => {});
+  const client = new Decoder();
+  await assert.rejects(client.run(new Blob([])), { kind: 'photo' });
+  client.engine.end('The test is over.', 'gone');
+});
+
+test('a decoder that died is started again by the next attempt, and requests that fail with it share its successor', async (t) => {
+  const { Decoder } = await loadClient(t);
+  let dies = (n) => n <= 2;
+  const workers = inferenceWorkers(t, (w) => w.ready('wasm'), (w, n, { id }) => (dies(n) ? w.die() : w.found(id)));
+  const client = new Decoder();
+  await assert.rejects(client.run(PHOTO), { kind: 'stopped' });
+  assert.equal(workers.length, 2);
+  assert.equal((await client.run(PHOTO)).found, false);
+  assert.equal(workers.length, 3);
+  dies = (n) => n === 3;
+  await Promise.all([client.run(PHOTO), client.run(PHOTO)]);
+  assert.equal(workers.length, 4);
+});
+
+/** A site that serves one file in pieces and can fail, and the browser's cache for them. */
+async function fileServer(t) {
+  const { Files, setVisible } = await load(t, '/src/lib/files.ts');
+  const data = Uint8Array.from({ length: 2500 }, (_, i) => i % 251);
+  const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((v) => v.toString(16).padStart(2, '0')).join('');
+  const list = { piece: 1000, files: { net: { id: 'net-1', bytes: 2500, sent: 1249, sha256 } } };
+  const kept = new Map(), site = { asked: [], answer: (i, body) => new Response(body) };
+  t.after(() => setVisible(true));
+  stubGlobals(t, {
+    caches: { open: async () => ({
+      match: async (url) => (kept.has(url) ? new Response(kept.get(url)) : undefined),
+      put: async (url, res) => { kept.set(url, await res.arrayBuffer()); },
+      delete: async (url) => kept.delete(url), keys: async () => [...kept.keys()].map((url) => ({ url })),
+    }) },
+    fetch: async (url) => {
+      const i = Number(/-(\d+)\.bin$/.exec(url)[1]);
+      site.asked.push(i);
+      return site.answer(i, data.slice(i * 1000, (i + 1) * 1000));
+    },
+  });
+  const progress = [], open = () => new Files('http://site/', (p) => progress.push(p), list);
+  return { data, kept, site, progress, open, setVisible };
+}
+/** Lets everything that waits for a pause go on, `n` times. */
+async function skipPauses(t, n) {
+  for (let i = 0; i < n; i++) { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); t.mock.timers.tick(15_000); }
+}
+
+test('a download that is cut off goes on where it stopped, and later visits download nothing', async (t) => {
+  const { data, site, progress, open } = await fileServer(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  site.answer = (i, body) => { if (i === 1) throw new TypeError('network error'); return new Response(body); };
+  const files = open();
+  files.expect(['net']);
+  const failed = assert.rejects(files.get('net'), { gone: false });
+  await skipPauses(t, 12);
+  await failed;
+  assert.deepEqual([...new Set(site.asked)].sort(), [0, 1, 2]);
+  assert.ok(progress.at(-1).waiting);
+  assert.equal(Math.round(progress.at(-1).done), 749); // two of the three pieces, as sent
+
+  site.asked = [];
+  site.answer = (i, body) => new Response(body);
+  const later = open();
+  later.expect(['net']);
+  assert.deepEqual(await later.get('net'), data);
+  assert.deepEqual(site.asked, [1]);
+  assert.equal(progress.at(-1).done, 1249);
+  site.asked = [];
+  assert.deepEqual(await open().get('net'), data);
+  assert.deepEqual(site.asked, []);
+});
+
+test('attempts at a download that fail while the page is hidden do not count', async (t) => {
+  const { data, site, open, setVisible } = await fileServer(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let down = true;
+  site.answer = (i, body) => { if (down) throw new TypeError('network error'); return new Response(body); };
+  setVisible(false);
+  const file = open().get('net');
+  await skipPauses(t, 30);
+  down = false;
+  setVisible(true); // ends the pause at once
+  assert.deepEqual(await file, data);
+});
+
+test('a damaged download is fetched again, and files the site no longer has are reported as gone', async (t) => {
+  const { data, kept, site, open } = await fileServer(t);
+  kept.set('http://site/parts/net-1-0.bin', new Uint8Array(1000).buffer);
+  assert.deepEqual(await open().get('net'), data);
+  assert.deepEqual(site.asked, [1, 2, 0, 1, 2]);
+  kept.clear();
+  site.answer = () => new Response('', { status: 404 });
+  await assert.rejects(open().get('net'), { gone: true });
+});
+
+test('a matching worker that dies is replaced and asked again', async (t) => {
+  const { Decoder } = await loadClient(t);
+  let died = 0;
+  class TestWorker {
+    postMessage({ id, type }) {
+      queueMicrotask(() => {
+        if (type === 'init') this.onmessage({ data: { type: 'ready', backend: 'wasm' } });
+        else if (type === 'places') this.onmessage({ data: { type: 'result', id, result: [] } });
+        else if (!died++) this.onerror({ message: 'out of memory' });
+        else this.onmessage({ data: { id, readings: [null, null] } });
+      });
+    }
+    terminate() {}
+  }
+  stubGlobals(t, { Worker: TestWorker, location: new URL('http://localhost/') });
+  const client = new Decoder();
+  await client.ready;
+  assert.deepEqual((await client.redecode({ edges: {}, stamp: [] }, 'fixture')).decodes, []);
+  assert.equal(died, 2);
+});

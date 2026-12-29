@@ -13,7 +13,7 @@ const errors = [];
 const readout = () => page.evaluate(() => ({
   kind: (document.querySelector('.kind select')?.selectedOptions[0] ?? document.querySelector('.kind'))?.textContent?.trim() ?? '',
   code: [...document.querySelectorAll('.code .digit')].map((d) => d.textContent).join(''),
-  verdict: document.querySelector('.verdict')?.textContent?.trim() ?? document.querySelector('.problem h1')?.textContent ?? '',
+  verdict: document.querySelector('.verdict, .unread')?.textContent?.trim() ?? document.querySelector('.problem h1')?.textContent ?? '',
 }));
 page.on('pageerror', (e) => errors.push(e.message));
 await page.goto(url);
@@ -23,7 +23,7 @@ await page.waitForTimeout(8000);
 for (const photo of photos) {
   const t0 = Date.now();
   await page.setInputFiles('input[type=file]:not([capture])', photo);
-  await page.waitForSelector('.code, .problem', { timeout: 300000 });
+  await page.waitForSelector('.code, .problem, .unread', { timeout: 300000 });
   const r = await readout();
   if (process.env.SIDE) {  // add a photo of the other side, then wait for the comparison note
     const chooser = page.waitForEvent('filechooser');

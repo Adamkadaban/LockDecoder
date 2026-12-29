@@ -10,7 +10,7 @@ let queue: Promise<unknown> = Promise.resolve();
 
 function exclusive<T>(f: () => Promise<T>): Promise<T> {
   const p = queue.then(f);
-  queue = p.catch(() => {});
+  queue = p.then(() => postMessage({ type: 'step' }), () => {}); // a sign of life for the page (client.ts)
   return p;
 }
 
