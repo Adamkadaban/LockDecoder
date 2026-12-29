@@ -587,26 +587,28 @@ def decode(top, bot, families=None, fixed=None, px_per_bh=None, far_offset=None,
     def digits_of(code):
         return "".join(str(v % 10) for v in code)
 
-    found, spoken = [{f.id: r for f in shortlist(by) if (r := read(f, by))} for by in layouts], {s[0] for s in stamps}
+    def spoken(f):
+        return {s[0] for s in rank.stamps_for(f, stamps)}
+
+    found, by_id = [{f.id: r for f in shortlist(by) if (r := read(f, by))} for by in layouts], {f.id: f for f in fams}
     results = together(found)
     if stamps:
         # A name on the head can be that of a type that did not make a list, and the digits its code, or all but one digit of it if
         # no listed type fits them and its edge.
-        cuts = {len(s) for s in spoken}
-        fits = any(digits_of(code) in spoken and v["behind"] < rank.STAMP_AGREES for _, _, code, v, _, _ in results)
+        fits = any(digits_of(code) in spoken(by_id[name]) and v["behind"] < rank.STAMP_AGREES for _, name, code, v, _, _ in results)
         for by, rows in zip(layouts, found):
             for f in fams:
-                named = rank.name_evidence(f, stamps) > 0
+                named, cuts = rank.name_evidence(f, stamps) > 0, {len(s) for s in spoken(f)}
                 if f.id not in rows and (named or f.pins in cuts or not fits and f.pins - 1 in cuts) and start(f, by) is not None and (r := read(f, by)) and (named or r[1][0]["stamp"]):
                     rows[f.id] = r
         results = together(found)
     out = []
     for p, name, code, v, other, other_p in results:
-        f, view = next(f for f in fams if f.id == name), v["view"]
+        f, view = by_id[name], v["view"]
         prepare(f, view, start(f, view.chart is not None)[1])
         scores, fits = zip(*((r[name][0], r[name][1][0]["z"] - r[name][1][0]["stamp"]) for r in found if name in r))
         r = dict(family=name, name=f.name, status=f.status, codes=list(code), p=float(p), alt_codes=list(other) if other else None, alt_p=float(other_p),
-                 util=float(np.mean(scores)), fit=float(np.mean(fits)), stamp=v["stamp"], behind=v["behind"], stamped=digits_of(code) in spoken and v["behind"] < rank.STAMP_AGREES,
+                 util=float(np.mean(scores)), fit=float(np.mean(fits)), stamp=v["stamp"], behind=v["behind"], stamped=digits_of(code) in spoken(f) and v["behind"] < rank.STAMP_AGREES,
                  blur=blur, **describe(f, view, code, v["at"]))
         if table:
             r["tables"] = [candidates(f, by) if name in rows else None for by, rows in zip(layouts, found)]

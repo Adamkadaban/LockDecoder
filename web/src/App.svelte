@@ -87,7 +87,7 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { auto: 83, stamp: 98, high: 96, medium: 69, low: 17 };
+  const RATES = { auto: 83, stamp: 98, high: 96, medium: 67, low: 38 };
 
   let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
@@ -106,6 +106,7 @@
     if (!chosen || !result || unknownType) return 'low';
     if (confirmedBy) return 'high';
     let t = confidence(ranked);
+    if (t === 'high' && shots[active] && unlikeAny(shots[active].result.decodes[0])) t = 'medium'; // read as a type picked for it
     if (t === 'high' && shots.length === 2 && !agree && shotTier(shots[1 - active]) !== 'low') t = 'medium';
     return t === 'medium' ? 'likely' : t;
   });
@@ -121,8 +122,10 @@
   const blurry = $derived(!tooSmall && (result?.edges.blur ?? 0) > 0.028);
 
   const flaw = $derived([tooSmall ? 'small' : '', tilted ? 'tilted' : '', blurry ? 'blurry' : ''].filter(Boolean).join(' and '));
-  // A clear photo that no type fits shows a key the app does not know: its reading is kept back until it is asked for.
-  const unknownType = $derived(chosen !== null && familyChoice === 'auto' && !confirmedBy && !flaw && unlikeAny(chosen));
+  // A key that no type suits is one the app does not know, or the photo hides what it is: the reading is kept back until asked for.
+  // Not if the photo of the other side shows the same key better.
+  const unlike = (d: Decode) => unlikeAny(d) && !(agree && shots.some((s) => !unlikeAny(s.result.decodes[0])));
+  const unknownType = $derived(chosen !== null && familyChoice === 'auto' && !confirmedBy && unlike(chosen));
   let showClosest = $state(false);
   const withheld = $derived(unknownType && !showClosest);
 
@@ -148,7 +151,7 @@
 
   const BRANDS: [string, typeof FAMILIES][] = [...new Set(FAMILIES.map((f) => f.brand))]
     .map((b) => [b, FAMILIES.filter((f) => f.brand === b)]);
-  const MAKERS = new Intl.ListFormat('en').format(BRANDS.filter(([, types]) => types.some((f) => !CLONES.includes(f.id))).map(([b]) => (b === 'American' ? 'American Lock' : b)));
+  const MAKERS = new Intl.ListFormat('en').format(BRANDS.filter(([b, types]) => b !== 'National' && types.some((f) => !CLONES.includes(f.id))).map(([b]) => (b === 'American' ? 'American Lock' : b)));
   const alternatives = $derived(decodes.filter((d) => d.family !== chosen?.family).slice(0, 3));
   const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
   let isNarrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 860px)').matches);
@@ -171,7 +174,7 @@
   });
 
   const outcomeText = () => (withheld ? 'Key type not recognized'
-    : `${familyById(chosen!.family)?.name}, code ${codes.join(' ')}, ${verdictText().toLowerCase()}`);
+    : `${familyById(chosen!.family)?.name}, code ${codes.join(' ')}, ${(twoReadings ? 'Two readings fit' : verdictText()).toLowerCase()}`);
 
   function verdictText() {
     if (confirmedBy === 'stamp') return 'Matches stamp';
@@ -185,7 +188,7 @@
       return shots.some((s) => shotTier(s) === 'low') ? 'Both sides match, though one photo was a rough read.' : 'Both sides match.';
     }
     if (chosen && againstEdge(chosen)) return `This code comes from the stamp on the key, but it doesn't match the cuts in the photo. Retake the photo ${cure} to check.`;
-    if (unknownType) return 'No supported key type fits these cuts.';
+    if (unknownType && !flaw) return 'No supported key type fits these cuts.';
     const why = flaw ? `The key is ${flaw} in this photo. ` : '';
     if (tier === 'low' && !twoReadings) return `${why}${weak ? `Check ${weak}, or retake the photo` : 'Retake the photo'} ${cure}.`;
     const doubt = why && `${why}Try retaking the photo ${cure}.`;
@@ -194,7 +197,8 @@
     return `${check} ${doubt}`.trim();
   }
 
-  const rateRow = $derived(phase !== 'result' || withheld || confirmedBy === 'photos' || (edited && !usingAlt) ? null : confirmedBy ?? (twoReadings ? 'likely' : tier));
+  // The tests say nothing about a guess, and little about a type that is hardly tested.
+  const rateRow = $derived(phase !== 'result' || unknownType || fam?.status !== 'verified' || confirmedBy === 'photos' || (edited && !usingAlt) ? null : confirmedBy ?? (twoReadings ? 'likely' : tier));
 
   function cutList(idx: number[]) {
     const n = idx.map((i) => i + 1);
@@ -429,7 +433,7 @@
       const want = id.startsWith('brand:') ? FAMILIES.filter((f) => f.brand === id.slice(6)).map((f) => f.id) : id;
       rereading = true;
       leftPage = false;
-      const late = setTimeout(() => { if (req === familyReq) rereadingAs = typeName(id); }, 250);
+      const late = setTimeout(() => { if (req === familyReq) announce = `Reading as ${rereadingAs = typeName(id)}`; }, 250);
       try {
         next = await decoder.redecode(next, want);
       } catch (err) {
@@ -454,8 +458,9 @@
     undoType = edited && !usingAlt ? prev : null;
     result = next;
     choose(first);
+    showClosest = id === 'auto'; // the menu names it
     pool = next.decodes;
-    announce = `${familyById(first.family)?.name}, code ${first.codes.join(' ')}`;
+    announce = outcomeText();
   }
 
   const typeName = (id: string) => (id.startsWith('brand:') ? id.slice(6) : familyById(id)?.name ?? 'This type');
@@ -729,12 +734,12 @@
     <section class="result" aria-busy={rereading}>
       <div class="readout">
         {#if withheld}
-          <h1 class="unread" tabindex="-1" bind:this={outcomeHeading}>Key type not recognized</h1>
-          <p class="lede small">If you know the key type, pick it below. If it isn't listed, this key isn't supported.</p>
+          <h1 class="unread" tabindex="-1" bind:this={outcomeHeading} aria-describedby="why">Key type not recognized</h1>
+          <p class="lede small" id="why">{flaw ? `The key is ${flaw} in this photo. Retake the photo ${cure}, or pick the key type below.` : 'If you know the key type, pick it below.'} If it isn't listed, this key isn't supported.</p>
         {/if}
         <div class="kind">
           <select id="family" aria-label="Key type" value={familyChoice} onchange={(e) => onFamily(e.currentTarget as HTMLSelectElement)}>
-            <option value="auto">{withheld ? 'Choose a key type' : `${familyById(decodes[0].family)?.name} (Auto)`}</option>
+            <option value="auto">{withheld ? 'Choose a key type' : `${familyById(decodes[0].family)?.name} (${unlike(decodes[0]) ? 'closest' : 'Auto'})`}</option>
             {#if alternatives.length && familyChoice === 'auto' && !withheld}
               <optgroup label="Other close matches">
                 {#each alternatives as a}
@@ -754,16 +759,16 @@
           {#if undoType}
             <p class="fine">Edits replaced. <button class="link" onclick={undoTypeChange}>Undo</button></p>
           {/if}
-          {#if fam && fam.status !== 'verified'}
-            <p class="fine">This key type is less tested, so cut depths may be off by 1.</p>
+          {#if fam && fam.status !== 'verified' && !withheld}
+            <p class="fine" id="less-tested">This key type is less tested, so cut depths may be off by 1.</p>
           {/if}
         </div>
 
         {#if withheld}
-          {#if misfit}<p class="note warn-text">{misfit}</p>{/if}
+          {#if rereadingAs}<p class="note">Reading as {rereadingAs}…</p>{:else if misfit}<p class="note warn-text">{misfit}</p>{/if}
         {:else}
         <h1 class="verdict {rereadingAs ? 'high' : confirmedBy ? (edited ? '' : 'confirmed') : tier}" tabindex="-1" bind:this={outcomeHeading}
-          aria-describedby={shots.length === 2 && !agree ? 'comparison' : undefined}>
+          aria-describedby="less-tested comparison reason">
           {#if rereadingAs}Reading as {rereadingAs}…{:else if twoReadings}Two readings fit{:else if edited}Edited{confirmedBy ? '' : ` (${verdictText().toLowerCase()})`}{:else}{verdictText()}{/if}
         </h1>
 
@@ -809,7 +814,7 @@
 
         <div class="facts">
           {#if shots.length === 2 && !agree}<p class="note" id="comparison">{comparisonNote}</p>{/if}
-          {#if !confirmedBy && reasonText()}<p class="note">{reasonText()}</p>{/if}
+          {#if !confirmedBy && reasonText()}<p class="note" id="reason">{reasonText()}</p>{/if}
           {#if misfit}<p class="note warn-text">{misfit}</p>{/if}
         </div>
         {/if}
@@ -819,10 +824,10 @@
         {#if sideFirst}{@render sides()}{/if}
         <div class="actions">
           {#if withheld}
-            <button class="secondary" onclick={isTouch ? takePhoto : chooseFile}>New photo</button>
+            <button class={flaw ? 'primary' : 'secondary'} onclick={isTouch ? takePhoto : chooseFile}>{!flaw ? 'New photo' : tooSmall ? 'Retake closer' : 'Retake photo'}</button>
             <button class="secondary" onclick={() => { showClosest = true; announce = outcomeText(); focusOutcome(); }}>Closest match</button>
           {:else if retakeFirst}
-            <button class="primary" onclick={isTouch ? takePhoto : chooseFile}>{tooSmall ? 'Retake closer' : 'Retake photo'}</button>
+            <button class="primary" onclick={isTouch ? takePhoto : chooseFile}>{tooSmall ? 'Retake closer' : unknownType && !flaw && !againstEdge(chosen) ? 'New photo' : 'Retake photo'}</button>
             <button class="secondary" onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
           {:else}
             <button class={sideFirst ? 'secondary' : 'primary'} onclick={copy} disabled={rereading}>{copied ? 'Copied' : edited && !usingAlt ? 'Copy edited' : 'Copy code'}</button>
@@ -877,7 +882,7 @@
 {#if phase !== 'working'}
 <footer>
   <div class="inner">
-    {#if phase !== 'empty'}<span>Runs locally · Door &amp; padlock keys only</span>{/if}
+    {#if phase !== 'empty'}<span>Runs locally · Door, padlock &amp; mailbox keys only</span>{/if}
     <span class="footer-links">
       <button class="link" onclick={() => infoDialog.showModal()}>Supported keys &amp; accuracy</button>
       <a href="https://github.com/Adamkadaban/LockDecoder" target="_blank" rel="noopener">GitHub</a>
@@ -892,7 +897,7 @@
     <button class="close" onclick={() => infoDialog.close()} aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
-    <p>Supports single-sided door and padlock keys from {MAKERS}. Car keys and double-sided keys aren't supported.</p>
+    <p>Supports single-sided door and padlock keys from {MAKERS}, plus National 1646 mailbox keys. Car keys and double-sided keys aren't supported.</p>
 
     <h3>Accuracy (every cut right)</h3>
     <dl class="rates">

@@ -67,3 +67,17 @@ redistributed.
 - [American Lock Series 1100 interchangeable core padlock (key turned)](https://www.flickr.com/photos/52365139@N05/23184245186) by Dennis van Zuijlekom, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) †
 - [See-through acrylic padlock (key inserted)](https://www.flickr.com/photos/52365139@N05/23184234656) by Dennis van Zuijlekom, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) †
 - [Schlüssel / Keys #apple #MacBook #MacBookPro #USB #Opener #Bottleopener #Prada #Keyring](https://www.flickr.com/photos/8599338@N04/16054485634) by Achim Hepp, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+
+The key type network of release v1.12.0 saw the 51 photos marked † and these ten, without labels, so that it kept its
+answers on the keys it knew while it learned another:
+
+- [Keys](https://www.flickr.com/photos/71143898@N00/11337644576/) by michaeljosh, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [parade](https://www.flickr.com/photos/50457550@N00/1267360077/) by Genista, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [Pulau Rawa](https://www.flickr.com/photos/17868205@N00/13819240204/) by Phalinn Ooi, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
+- [121/366 ~ the keys to the new digs](https://www.flickr.com/photos/57505599@N00/2461902635/) by C Jill Reed, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [Park Hyatt, Tokyo](https://www.flickr.com/photos/50899567@N00/347449837/) by jardenberg, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
+- [Jili David's Key Sculpture of Prague](https://www.flickr.com/photos/79707490@N00/4515208533/) by myahya, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [L1090316](https://www.flickr.com/photos/26383574@N00/5050259831/) by Una_Pan, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [DSC_0384](https://www.flickr.com/photos/37884244@N05/6933859626/) by carloxwang, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
+- [dangletangle](https://www.flickr.com/photos/37341146@N00/847410388/) by mnomono, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/)
+- [AmazonBasics 1-9/16-inch Keyed Padlock, Brass, 4-Pack (item B07T5ML231, image 71LwsSRiasL)](https://amazon-berkeley-objects.s3.amazonaws.com/index.html) by Amazon.com (Amazon Berkeley Objects dataset), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

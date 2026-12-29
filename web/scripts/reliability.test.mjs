@@ -138,7 +138,7 @@ function schlageEdge(XS, code, length, k = 0) {
     const cuts = code.map((c, i) => (0.335 - 0.015 * c) / 0.343 + Math.max(0, Math.abs(x - (0.231 + 0.156 * i) / 0.343) - 0.045) * 0.839);
     return Math.min(x < 0 ? 1.22 : 1, x < 0 ? 9 : Math.min(...cuts), 0.42 + 1.2 * (length - x)) / (1 + k * x);
   });
-  return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, looks: Array(2).fill([0.45, 0.45, ...Array(17).fill(0.1 / 17)]), front: true };
+  return { top, bot: top.map((v) => 0 * v), pxPerBh: 90, looks: Array(2).fill([0.45, 0.45, ...Array(18).fill(0.1 / 18)]), front: true };
 }
 
 test('the drawn edge keeps to the depth of every cut, and to the traced edge between them', async (t) => {
@@ -259,6 +259,32 @@ test('a maker\'s name on the head speaks for its types, however it was misread, 
   const f = familyById('LW4'), e = edgeOf(f, XS, [2, 5, 3, 6, 4], { tip: f.first + 4 * f.spacing + f.tail });
   assert.notEqual(decode(e)[0].family, 'LW4');
   assert.equal(decode(e, undefined, namesIn(['L0CKWOOD']))[0].family, 'LW4');
+});
+
+test('the number of a mailbox blank on the head names its type, and other digits there are not its code', async (t) => {
+  const { namesIn } = await load(t, '/src/lib/stamp.ts'), { decode, familyById } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts');
+  assert.deepEqual(namesIn(['ILCO', '1646R']), [{ digits: '', conf: 9, types: ['NA5'], blank: true }]);
+  const f = familyById('NA5'), e = edgeOf(f, XS, [1, 3, 0, 4, 2], { tip: f.first + 4 * f.spacing + f.tail });
+  assert.notEqual(decode(e)[0].family, 'NA5');
+  assert.deepEqual([decode(e, undefined, namesIn(['1646']))[0]].map((d) => [d.family, d.codes.join('')]), [['NA5', '13042']]);
+  const digits = [{ digits: '13042', conf: 1 }];
+  assert.notEqual(decode(e, undefined, digits)[0].family, 'NA5');
+  assert.equal(decode(e, 'NA5', digits)[0].stamped, false);
+});
+
+test('a key of no type in the catalog is told from one that is, however well some code happens to fit it', async (t) => {
+  const { decode, familyById, unlikeAny } = await load(t, '/src/lib/decode.ts'), { XS } = await load(t, '/src/lib/geometry.ts');
+  const read = (f, code) => decode(edgeOf(f, XS, code, { tip: f.first + 4 * f.spacing + f.tail }))[0];
+  const known = familyById('KW1'), foreign = { ...known, first: 0.5, spacing: 0.37, slope: 1.2, flat: 0.05 };
+  for (const code of [[3, 5, 2, 6, 4], [4, 2, 6, 3, 5], [2, 5, 3, 6, 1]]) {
+    assert.equal(unlikeAny(read(known, code)), false);
+    assert.equal(unlikeAny(read(foreign, code)), true);
+  }
+  const some = read(foreign, [3, 5, 2, 6, 4]);
+  assert.equal(unlikeAny({ ...some, stamped: true }), false); // its code is stamped on the head
+  assert.equal(unlikeAny({ ...some, util: some.util + 5, named: 5 }), true); // the maker of a known type has others
+  assert.equal(unlikeAny({ ...read(known, [3, 5, 2, 6, 4]), behind: 60 }), true); // the number on the head is not what is cut
 });
 
 test('of a key seen from the back the type network gets the mirror image, as in training, and the text reader does not', async (t) => {

@@ -180,7 +180,7 @@
 <figure class="photo" bind:this={wrap}>
   {#if failed}<p class="failed">Could not display the photo. Use the cut gauge instead.</p>{/if}
   <canvas bind:this={canvas} class:pickable={full && onpick && !picking} onclick={pick}
-    aria-label={full ? 'Whole photo, with the read key outlined' : 'Photo rotated head to tip, with the decoded cut edge'}></canvas>
+    role={full && onpick ? undefined : 'img'} aria-label={full ? 'Whole photo, with the read key outlined' : `Photo rotated head to tip${plain ? '' : ', with the decoded cut edge'}`}></canvas>
   <figcaption>
     {#if full && onpick}<p class="hint" aria-live="polite">{picking ? 'Reading key…' : pickNote || `${touch ? 'Tap' : 'Click'} another key to read it.`}</p>{/if}
     <button class="toggle" onclick={() => (full = !full)} aria-pressed={full}>{full ? 'Close-up' : 'Whole photo'}</button>

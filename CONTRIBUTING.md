@@ -30,7 +30,7 @@ LockDecoder splits perception (learned) from key geometry (exact specs):
    ```
    Every family must satisfy `(spacing - flat/2) / tan(angle/2) >= macs * increment` and `root0 <= blade_h`.
 3. **Add a synthetic render weight** in `engine/specs.py` (`FAMILY_WEIGHTS`) if you want the type sampled during synthetic training renders.
-4. **Decide whether the app may find it by itself.** Only the types that fit best are read in full, so a new one can push out the right one. The network that names types by their looks (`train/keytype.py`, `LOOKS` in `rank.py` and `rank.ts`) does not know it: give it the type whose blank it shares (`SAME_BLANK`) or train it again. If its keys look like a commoner type's, add it to `CLONES` in `train/decode.py` and `web/src/lib/decode.ts`: it is then read only when it is picked or a stamped code fits it.
+4. **Decide whether the app may find it by itself.** Only the types that fit best are read in full, so a new one can push out the right one. The network that names types by their looks (`train/keytype.py`, `LOOKS` in `rank.py` and `rank.ts`) does not know it: give it the type whose blank it shares (`SAME_BLANK`) or teach it the type. No photos are needed for that: put the blank's cross-section into `engine/blanks_measured.json` (makers' catalogs have drawings to scale) and into `MEASURED` in `engine/blanks.py`, render about a thousand keys (`REAL_BLANK=1 FAMILY_CYCLE=1 FAMILIES=ID`), and train the key type network and the ruler on with them, as was done for the mailbox key (`docs/TRAINING.md`, "A type learned from renders alone"). Test it on a real key before calling it verified. If its keys look like a commoner type's, add it to `CLONES` in `train/decode.py` and `web/src/lib/decode.ts`: it is then read only when it is picked or a stamped code fits it.
 5. **Sync and verify browser parity:**
    ```bash
    cd train && ../.venv/bin/python evaluate.py keynet --n 20 --out ../runs/analysis/parity
@@ -78,7 +78,7 @@ See `docs/TRAINING.md` for full lineage and hyperparameters. Key rules:
   ```bash
   cd train
   ../.venv/bin/python export_onnx.py --int8   # locator, reader and ruler as shipped; --locator, --reader and --ruler select others
-  ../.venv/bin/python keytype.py export ../runs/keytype_v1/last.pt ../web/models/keytype.onnx --int8
+  ../.venv/bin/python keytype.py export ../runs/keytype_v2/last.pt ../web/models/keytype.onnx --int8
   ```
   `--int8` stores weights in 8 bits with one scale per output channel, and they are expanded to fp32 when the model loads, so the arithmetic is fp32 (fp16 arithmetic on WebGPU drifts enough to flip borderline cuts). `--fp16` stores them in 16 bits. Against that, 8 bits move the traced edge by 0.0004 blade heights on average, a hundredth of a depth step; with 6 bits the locator begins to miss keys.
 

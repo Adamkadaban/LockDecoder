@@ -1,0 +1,26 @@
+Renders with true blanks, every type equally often, read by the app of v1.12.0 by the cuts alone
+type   photos sources    automatic type given type right
+LW5        16      16        68.8%      87.5%      81.2%
+KW1P       16      16         0.0%     100.0%       0.0%
+KW1        16      16       100.0%     100.0%     100.0%
+SC1        16      16        75.0%      81.2%     100.0%
+AM5        16      16        68.8%      68.8%     100.0%
+Y1         16      16        50.0%      56.2%      93.8%
+WR5        16      16        87.5%      93.8%     100.0%
+SA         16      16        81.2%      93.8%      93.8%
+LW4        16      16        62.5%      75.0%      93.8%
+AR         16      16        68.8%      81.2%      93.8%
+M1         16      16        87.5%      93.8%     100.0%
+BEST7      16      16        62.5%      62.5%     100.0%
+CR6        16      16        68.8%      87.5%     100.0%
+SC4        16      16        50.0%      68.8%      81.2%
+AM         16      16        75.0%      81.2%      87.5%
+KW10       16      16        62.5%      68.8%      87.5%
+Y2         16      16        43.8%      62.5%      93.8%
+WR6        16      16        56.2%      68.8%     100.0%
+SA5        16      16        68.8%      81.2%     100.0%
+all 304 photos, 304 sources: automatic  65.1% (60% to 70%), type given  79.6% (75% to 84%)
+   high confidence: 145 photos, automatic exact in 92%
+   medium confidence: 95 photos, automatic exact in 60%
+   low confidence: 17 photos, automatic exact in 41%
+   type not recognized: 47 photos, the closest match exact in 40%

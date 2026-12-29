@@ -2,7 +2,7 @@
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
 import { type DpResult, type Seen, TOPS, TOP_PRIOR, dpCoarse, dpSearch, dpTry, setACenter, setNoPlateau } from './dp';
-import { type Candidate, type Row, STAMP_AGREES, looksScores, measureCodes, nameEvidence, rankCodes, stampedCodes, typeScore } from './rank';
+import { type Candidate, type Row, STAMP_AGREES, looksScores, measureCodes, nameEvidence, rankCodes, rarity, stampedCodes, stampsFor, typeScore } from './rank';
 import { solve } from './ruler';
 import type { StampCandidate } from './stamp';
 
@@ -62,6 +62,7 @@ export interface Decode {
   stamp: number; // evidence of the digits read on the head for this code, part of util
   stamped: boolean; // those digits are this very code, and the edge agrees with it
   behind: number; // how far the edge alone puts it behind the best code of the type
+  named: number; // what the maker's name on the head adds to util
   blur?: number; // how blurred the cuts were to the reader
 }
 
@@ -574,7 +575,7 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
     const draw = ({ c, from }: Chance): Drawing => { prepare(f, e, from.loose, !!c.view.chart); return { line: from.line, ...new Fitter(f, c.view, c.at).describe(c.codes) }; };
     return {
       family: f.id, name: f.name, brand: f.brand, status: f.status, codes: c.codes, p, altCodes: next?.c.codes, altP: next?.p ?? 0,
-      util: mean((r) => r.util), fit: mean((r) => r.codes[0].z - r.codes[0].stamp), stamp: c.stamp, behind, stamped: behind < STAMP_AGREES && stamps.some((s) => s.digits === digitsOf(c.codes)),
+      util: mean((r) => r.util), fit: mean((r) => r.codes[0].z - r.codes[0].stamp), stamp: c.stamp, behind, named: nameEvidence(f, stamps.filter((s) => !s.blank)), stamped: behind < STAMP_AGREES && stampsFor(f, stamps).some((s) => s.digits === digitsOf(c.codes)),
       blur: e.blur, alt: next && 2 * next.p >= p ? draw(next) : undefined, ...draw(first),
     };
   }).sort((a, b) => b.p - a.p);
@@ -583,8 +584,11 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
 /** The types not yet read in each layout that carry a name read on the head, or whose code the digits there may be, or all but one
  * digit of it if no reading so far (`best`) fits them and its edge. */
 export function stampTypes(ids: string[], found: Reading[][], best: Decode[], stamps: StampCandidate[]): string[][] {
-  const cuts = new Set(stamps.map((s) => s.digits.length)), fits = best.some((r) => r.stamped);
-  const may = ids.filter((id) => { const f = familyById(id)!; return cuts.has(f.pins) || (!fits && cuts.has(f.pins - 1)) || nameEvidence(f, stamps) > 0; });
+  const fits = best.some((r) => r.stamped);
+  const may = ids.filter((id) => {
+    const f = familyById(id)!, digits = (n: number) => stampsFor(f, stamps).some((s) => s.digits.length === n);
+    return digits(f.pins) || (!fits && digits(f.pins - 1)) || nameEvidence(f, stamps) > 0;
+  });
   return found.map((l) => may.filter((id) => !l.some((r) => r.family === id)));
 }
 
@@ -715,8 +719,15 @@ const tierOf = (p: number): Tier => (p >= CONF_HIGH ? 'high' : p >= CONF_MEDIUM 
 /** The digits on the head decided a reading that the traced edge speaks against. */
 export const againstEdge = (d: Decode) => d.behind >= STAMP_AGREES;
 
-/** No type fits the cuts well. So it is for 1% of the known keys that are read right, and for 38% of keys of other makes. */
-export const unlikeAny = (d: Decode) => d.fit < -8 && !againstEdge(d);
+// A key is of no type in the catalog if the score of the best one is below UNLIKE, with UNLIKE_P times the log of its probability and
+// UNLIKE_RARE per level of rarity (half of what that costs a type) added. Set on 173 photos of keys of other types and 333 of known
+// keys read right (docs/TRAINING.md, Decoder).
+const UNLIKE = -4.6, UNLIKE_P = 2.5, UNLIKE_RARE = 0.93;
+
+/** Whether the key is of none of the types: even the best suits it badly, or hardly better than others do, or its cuts contradict the
+ * number on its head. A maker's name does not count, as makers have more types than the catalog. */
+export const unlikeAny = (d: Decode) => !d.stamped && (againstEdge(d)
+  || d.util - d.named + UNLIKE_P * Math.log(Math.max(d.p, 1e-9)) + UNLIKE_RARE * rarity(familyById(d.family)!) < UNLIKE);
 
 /** Confidence tier, "medium" at most for a reading against the edge; mirrors confidence() in train/decode.py. */
 export function confidence(results: Decode[]): Tier {

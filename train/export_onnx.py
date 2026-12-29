@@ -115,7 +115,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--locator", default=str(ROOT / "runs/locator_v8/last.pt"))
     ap.add_argument("--reader", default=str(ROOT / "runs/reader_s6/last.pt"))
-    ap.add_argument("--ruler", default=str(ROOT / "runs/ruler_v1/last.pt"))
+    ap.add_argument("--ruler", default=str(ROOT / "runs/ruler_v2/last.pt"))
     ap.add_argument("--out", default=str(ROOT / "web/models"))
     ap.add_argument("--shrink", nargs=2, metavar=("IN", "OUT"), help="only store this network's weights small")
     fmt = ap.add_mutually_exclusive_group()

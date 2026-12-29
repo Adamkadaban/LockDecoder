@@ -310,6 +310,39 @@
    "source": "Corner heights measured on the 270 KeyNet training scans of Schlage SC1 keys (135 per face, scale from their known cuts); depths from SC-C in blanks.json.",
    "licence": "Own measurements.",
    "check": "The published model starts the front groove at 1.52 mm; the scans show 1.28 mm on average, plus corners at 2.66 mm (front) and 2.00 mm (back) that the model lacks. The other corners agree within 0.17 mm."
+  },
+  "NA": {
+   "height": 7.11,
+   "thickness": 1.84,
+   "front": [
+    [0, 0],
+    [0.71, 0],
+    [0.72, 0.39],
+    [0.76, 0.54],
+    [0.89, 0.68],
+    [1.11, 0.74],
+    [1.38, 0.66],
+    [2.05, 0],
+    [3.9, 0],
+    [4.11, 0.19],
+    [7.11, 0.19]
+   ],
+   "back": [
+    [0, 0],
+    [2.5, 0],
+    [2.58, 0.08],
+    [2.58, 0.66],
+    [2.61, 0.76],
+    [2.74, 0.93],
+    [2.94, 1.02],
+    [3.24, 0.94],
+    [3.68, 0.55],
+    [7.11, 0.55]
+   ],
+   "confidence": "high",
+   "source": "Measured from Ilco's key blank directory (assets.unilogcorp.com/187/ITEM/DOC/Ilco_100301461_Catalog.pdf), 1646, whose drawing is to scale. 1646R has the same section with its faces swapped (NA-R in blanks.py).",
+   "licence": "Own measurements. The drawing is copyrighted: only dimensions were taken, no artwork is included.",
+   "check": "On a photo of one real key, scale from its cuts, the edges of the back groove lie at 2.6, 3.3 and 3.8 mm (table 2.58, 3.24 and 3.68)."
   }
  }
 }
