@@ -41,14 +41,14 @@ The online photos are what people post: video frames, listings and forum picture
 
 Readings held back because the key type is not recognized count as misses. That was so for 12 of the 257 photos, 11 of which would have been misread, and for 47 of the renders, which are mostly of rare types (19 would have been right). Of 173 photos of keys of other types it catches 139 (`v1.11.0`: 33).
 
-These figures include National's mailbox key, which was taken out after `v1.12.0`. Without it, the app reads the same 213 of the 257 photos.
+These figures include National's mailbox key, which was taken out in `v1.12.1`. Without it, the app reads the same 213 of the 257 photos.
 
 Each reading comes with a confidence tier. A matching stamped code or agreeing second-side photo confirms a reading. On the online photos, readings marked Likely were right in 65 of 68 cases, Rough estimates in 5 of 13. Real-photo coverage outside Schlage, Kwikset and American Lock is still limited.
 
 ## Run locally
 
 ```bash
-gh release download v1.12.0 --pattern '*.onnx' --dir web/models
+gh release download v1.12.1 --pattern '*.onnx' --dir web/models
 cd web
 npm install
 npm run dev
