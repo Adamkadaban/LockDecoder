@@ -196,7 +196,7 @@ class Keys(torch.utils.data.Dataset):
         elif head and self.old and rng.random() < OLD_HEADS:
             key = rng.choice(self.old)
         else:
-            key = rng.choice(rng.choice(self.heads if head else self.blades))
+            key = rng.choice(rng.choice([v for v in (self.heads if head else self.blades) if v]))  # there may be no renders of a type
         img = cv2.imdecode((rng.choice(self.plain) if head and key["type"] and rng.random() < COPIES else key)["views"][0 if head else 1], cv2.IMREAD_COLOR)
         if head and key["type"] and rng.random() < 0.5:
             img = relief(img, key["type"][:2], rng)

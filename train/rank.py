@@ -35,16 +35,17 @@ TYPE_WEIGHTS = np.array([0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100])
 
 # Steps by which each ruler has the edge above the true code, per maker: medians over labelled photos (fit_rank.py). For the uncut
 # blade, then for the ruler on a key seen from the back and from the front (tip to the right, cuts up): the grooves
-# of the two faces do not lie exactly where the ruler learned them. National's comes from renders of its
-# blank (0.07) and the one real key there is (0.46).
-CENTRES = {"SC": (0.23, 0.21, 0.38), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00), "NA": (0.00, 0.15, 0.15)}
+# of the two faces do not lie exactly where the ruler learned them.
+CENTRES = {"SC": (0.23, 0.21, 0.38), "KW": (-0.05, 0.03, -0.12), "AM": (-0.03, -0.16, 0.23), "BE": (0.21, 0.00, 0.00)}
 CONTRAST = -0.025  # share of a step by which deep cuts read shallower than they are, per step of depth: a median too
 # Copies are sold with plastic, printed and off-brand heads, so no head rules a type out: its probability
 # never counts as less than this.
 LOOKS_FLOOR = 0.02
+# The types the network of keytype.py tells apart. The last, National's mailbox key, is not in the catalog, so a key that looks like one
+# suits no type.
 LOOKS = ("SC1", "SC4", "KW1", "KW10", "Y1", "Y2", "WR5", "M1", "SA", "AR", "AM", "AM5", "BEST7", "SA5", "WR6", "CR6", "KW1P", "LW4", "LW5", "NA5")
 SAME_BLANK = {"KW1P": "KW1", "LSA5": "SA5", "Y1B": "Y1", "Y2B": "Y2"}  # keys that look alike before they are cut
-RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "NA5": 1, "LSA5": 3, "Y1B": 3, "Y2B": 3}  # every other type 2
+RARE = {"KW1": 0, "SC1": 0, "AM5": 0, "KW10": 1, "SC4": 1, "AM": 1, "LSA5": 3, "Y1B": 3, "Y2B": 3}  # every other type 2
 
 # One cutter leaves the whole edge: its flat (times the catalog's), the slope of its sides (times the
 # catalog's) and the blur of the photo are fitted per code, at a cost away from the usual.
@@ -177,14 +178,6 @@ def name_evidence(f, stamps):
     return sum(s[1] for s in stamps if len(s) > 2 and f.id in s[2])
 
 
-UNCODED = ("NA5",)  # types whose keys never carry their code, so that digits on the head are some other number
-
-
-def stamps_for(f, stamps):
-    """What is read on the head as far as it can concern a type."""
-    return [s for s in stamps if len(s) > 2] if f.id in UNCODED else stamps
-
-
 def edge_floor(f, best):
     """The least a code can score, as the traced edge may not be the key's at all: another key's, a shadow, on a wrong scale.
     That is the likelier the worse even the best code scores (on the development photos 1 in 100 above -3, every other
@@ -198,7 +191,7 @@ def stamped_codes(f, stamps):
     known, n = {}, f.pins
     for c in f.codes:
         known.setdefault(str(int(c) % 10), []).append(int(c))
-    whole = dict.fromkeys(v for s, *_ in stamps_for(f, stamps) if n <= len(s) <= n + 1 for v in ((s, s[::-1]) if len(s) == n else (s[:n], s[-n:])))
+    whole = dict.fromkeys(v for s, *_ in stamps if n <= len(s) <= n + 1 for v in ((s, s[::-1]) if len(s) == n else (s[:n], s[-n:])))
     return [c for s in whole for c in itertools.product(*(known.get(d, ()) for d in s))]
 
 
@@ -316,7 +309,6 @@ def codes(f, views, ruler=None, front=True, every=False, stamps=()):
     traced edge, or decode.across() for types whose cuts are placed from the tip. `front`: the side of the key in the photo. `every`: also the codes that have no chance (fit_rank.py).
     `stamps`: digits read on the head (stamp_evidence); they are candidates themselves."""
     C, P, V, F, misfit = [], [], [], [], []
-    stamps = stamps_for(f, stamps)
 
     def add(view, seen, only=None):
         D._xsh = view.xsh if view.usual else 0.0

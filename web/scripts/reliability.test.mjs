@@ -261,16 +261,15 @@ test('a maker\'s name on the head speaks for its types, however it was misread, 
   assert.equal(decode(e, undefined, namesIn(['L0CKWOOD']))[0].family, 'LW4');
 });
 
-test('the number of a mailbox blank on the head names its type, and other digits there are not its code', async (t) => {
-  const { namesIn } = await load(t, '/src/lib/stamp.ts'), { decode, familyById } = await load(t, '/src/lib/decode.ts');
-  const { XS } = await load(t, '/src/lib/geometry.ts');
-  assert.deepEqual(namesIn(['ILCO', '1646R']), [{ digits: '', conf: 9, types: ['NA5'], blank: true }]);
-  const f = familyById('NA5'), e = edgeOf(f, XS, [1, 3, 0, 4, 2], { tip: f.first + 4 * f.spacing + f.tail });
-  assert.notEqual(decode(e)[0].family, 'NA5');
-  assert.deepEqual([decode(e, undefined, namesIn(['1646']))[0]].map((d) => [d.family, d.codes.join('')]), [['NA5', '13042']]);
-  const digits = [{ digits: '13042', conf: 1 }];
-  assert.notEqual(decode(e, undefined, digits)[0].family, 'NA5');
-  assert.equal(decode(e, 'NA5', digits)[0].stamped, false);
+test('a key that looks like a mailbox key is of no type, however well some code fits it, and the number of its blank is no code', async (t) => {
+  const { digitRuns } = await load(t, '/src/lib/stamp.ts'), { decode, familyById, unlikeAny } = await load(t, '/src/lib/decode.ts');
+  const { XS } = await load(t, '/src/lib/geometry.ts'), { LOOKS } = await load(t, '/src/lib/rank.ts');
+  const f = familyById('KW1'), e = edgeOf(f, XS, [3, 5, 2, 6, 4], { tip: f.first + 4 * f.spacing + f.tail });
+  const like = (id) => [0, 1].map(() => LOOKS.map((k) => (k === id ? 0.93 : 0.07 / (LOOKS.length - 1))));
+  assert.equal(familyById('NA5'), undefined);
+  assert.equal(unlikeAny(decode({ ...e, looks: like('KW1') })[0]), false);
+  assert.equal(unlikeAny(decode({ ...e, looks: like('NA5') })[0]), true);
+  assert.deepEqual(['ILCO1646R', '35264'].map(digitRuns), [[], ['35264']]);
 });
 
 test('a key of no type in the catalog is told from one that is, however well some code happens to fit it', async (t) => {

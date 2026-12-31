@@ -87,7 +87,7 @@
     ? { ...result.tail, top: result.edges.tail!.top } : { M: result.M, crop: result.crop, top: result.edges.top }));
   const edited = $derived(chosen ? codes.some((c, i) => c !== chosen!.codes[i]) : false);
   // The test photos read in the app itself (docs/TRAINING.md, Evaluation).
-  const RATES = { auto: 83, stamp: 98, high: 96, medium: 67, low: 38 };
+  const RATES = { auto: 83, stamp: 97, high: 96, medium: 67, low: 38 };
 
   let pool = $state.raw<Decode[]>([]);
   const ranked = $derived(chosen ? [chosen, ...pool.filter((d) => d !== chosen)] : []);
@@ -151,7 +151,7 @@
 
   const BRANDS: [string, typeof FAMILIES][] = [...new Set(FAMILIES.map((f) => f.brand))]
     .map((b) => [b, FAMILIES.filter((f) => f.brand === b)]);
-  const MAKERS = new Intl.ListFormat('en').format(BRANDS.filter(([b, types]) => b !== 'National' && types.some((f) => !CLONES.includes(f.id))).map(([b]) => (b === 'American' ? 'American Lock' : b)));
+  const MAKERS = new Intl.ListFormat('en').format(BRANDS.filter(([, types]) => types.some((f) => !CLONES.includes(f.id))).map(([b]) => (b === 'American' ? 'American Lock' : b)));
   const alternatives = $derived(decodes.filter((d) => d.family !== chosen?.family).slice(0, 3));
   const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
   let isNarrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 860px)').matches);
@@ -882,7 +882,7 @@
 {#if phase !== 'working'}
 <footer>
   <div class="inner">
-    {#if phase !== 'empty'}<span>Runs locally · Door, padlock &amp; mailbox keys only</span>{/if}
+    {#if phase !== 'empty'}<span>Runs locally · Door &amp; padlock keys only</span>{/if}
     <span class="footer-links">
       <button class="link" onclick={() => infoDialog.showModal()}>Supported keys &amp; accuracy</button>
       <a href="https://github.com/Adamkadaban/LockDecoder" target="_blank" rel="noopener">GitHub</a>
@@ -897,7 +897,7 @@
     <button class="close" onclick={() => infoDialog.close()} aria-label="Close">✕</button>
   </div>
   <div class="dialog-body">
-    <p>Supports single-sided door and padlock keys from {MAKERS}, plus National 1646 mailbox keys. Car keys and double-sided keys aren't supported.</p>
+    <p>Supports single-sided door and padlock keys from {MAKERS}. Car keys and double-sided keys aren't supported.</p>
 
     <h3>Accuracy (every cut right)</h3>
     <dl class="rates">

@@ -23,14 +23,13 @@ from specs import IN
 
 DATA = json.loads((Path(__file__).parent / "blanks.json").read_text())
 DATA["profiles"].update(json.loads((Path(__file__).parent / "blanks_measured.json").read_text())["profiles"])
-DATA["profiles"]["NA-R"] = {**DATA["profiles"]["NA"], "front": DATA["profiles"]["NA"]["back"], "back": DATA["profiles"]["NA"]["front"]}
 CATALOG = {c["id"]: c for c in json.loads((Path(__file__).parent / "catalog.json").read_text())["families"]}
 SCHLAGE_OTHERS = [k for k in DATA["profiles"] if k.startswith("SC-") and k not in ("SC-C", "SC-C2")]
 # Measured keyways of the other makers' types and how often keys get them; the remaining ones get a generated profile
 # (American Lock: american_profile), since copies and other keyways differ.
 MEASURED = {"AM": (("AM", 0.75),), "AM5": (("AM", 0.75),), "Y1": (("Y1", 0.8),), "Y2": (("Y1", 0.8),), "WR5": (("WR5", 0.75),),
             "WR6": (("WR5", 0.75),), "SA": (("SA-LA", 0.65),), "SA5": (("SA-LA", 0.65),), "LSA5": (("SA-LA", 0.65),), "AR": (("AR1", 0.75),),
-            "CR6": (("CR-L4", 0.45), ("CR-60", 0.35)), "LW4": (("LW4", 0.75),), "LW5": (("LW4", 0.75),), "NA5": (("NA", 0.6), ("NA-R", 0.4))}
+            "CR6": (("CR-L4", 0.45), ("CR-60", 0.35)), "LW4": (("LW4", 0.75),), "LW5": (("LW4", 0.75),)}
 OFF_BRAND = float(os.environ.get("OFF_BRAND", "0.25"))  # share of Kwikset, Schlage and American Lock keys with another bow, as copies have
 GENERIC_TAIL = (4.3, 5.9)  # last cut to tip of types without a blade_len in the catalog
 DATA_NOSE = max(x for x, _ in DATA["outlines"]["BEST"][0])  # how far the model's nose reaches past the tip stop
@@ -276,7 +275,7 @@ def blade_blank(H, L, rng, american=False):
 
 
 # The makers whose factory keys have a bow of their own shape (makers_bow), by the first two letters of their types.
-MAKERS = {"WR": "weiser", "AR": "arrow", "SA": "sargent", "CR": "corbin", "LW": "lockwood", "Y1": "yale", "Y2": "yale", "NA": "national"}
+MAKERS = {"WR": "weiser", "AR": "arrow", "SA": "sargent", "CR": "corbin", "LW": "lockwood", "Y1": "yale", "Y2": "yale"}
 TITAN = float(os.environ.get("TITAN", "0.55"))  # share of Kwikset's 6-pin keys with the Titan's bow, not that of the KW1
 OWN_BOW = float(os.environ.get("OWN_BOW", "0.65"))  # share of their keys that have it
 
@@ -284,14 +283,6 @@ OWN_BOW = float(os.environ.get("OWN_BOW", "0.65"))  # share of their keys that h
 def makers_bow(maker, H, rng):
     """Neck and bow of a factory key of one of MAKERS, or of Kwikset's 6-pin Titan, drawn after photos, with some scatter. Returns the
     same as neck_and_bow."""
-    if maker == "national":  # Ilco's 1646: a shield with rounded sides, on a neck that flares towards the shoulder
-        s, cy, step = rng.uniform(0.92, 1.06), H / 2 + rng.uniform(-0.3, 0.3), rng.uniform(6.4, 7.8)
-        up = [(-30.6, 0), (-29.9, 4.8), (-27.8, 9.0), (-24.5, 10.2), (-21.1, 10.6), (-16.5, 10.0), (-11.9, 7.8)]
-        bow = Polygon([(x * s, cy + y * s) for x, y in up] + [(x * s, cy - y * s) for x, y in up[:0:-1]]).buffer(-0.6).buffer(0.6)
-        neck = Polygon([(-13 * s, cy - 7 * s), (-9.4, cy - 5.6), (-step - 0.6, -1.4), (-step, -1.4), (-step, 0), (0, 0), (0, H + rng.uniform(1.9, 2.7)),
-                        (-7.6, H + 1.4), (-9.4, cy + 5.8), (-13 * s, cy + 7 * s)])
-        body = round_corners(unary_union([bow, neck]), 0.25, 0.8).union(box(-0.5, 0, 0, H * 0.99)).difference(Point(-25.9 * s, cy).buffer(rng.uniform(2.1, 3.4), 24))
-        return body, (bow.buffer(-rng.uniform(0.5, 1.0)) if rng.random() < 0.7 else None)
     cy, both = H / 2 + rng.uniform(-0.5, 0.5), True  # shoulders above and below the blade
     lobed = maker == "titan" or maker == "corbin" and rng.random() < 0.8 or maker == "sargent" and rng.random() < 0.4 or maker == "yale" and rng.random() < 0.1
     up, down, joint = rng.uniform(1.8, 3.0), rng.uniform(1.0, 2.8), rng.uniform(0.6, 2.2)
@@ -524,9 +515,6 @@ def design(fam, bitting, rng, wear=0.0):
     if blank.geom_type != "Polygon":
         blank = max(blank.geoms, key=lambda g: g.area)
     P = blank.difference(cut_zone(fam, bitting, L, H, *cutter(fam, rng), getattr(k, "ahead", 0.0)))
-    if n == "NA5" and rng.random() < 0.6:  # factory keys have no ridges between the cuts
-        for i in range(fam.pins - 1):
-            P = P.difference(box(fam.cut_x(i, L), max(fam.root_height(d) for d in bitting[i:i + 2]), fam.cut_x(i + 1, L), FAR))
     r = max(wear, rng.choice([0.0, 0.02, 0.05]))
     if r > 0:  # wear rounds the peaks and, less, the roots
         P = P.buffer(-r, quad_segs=4).buffer(r, quad_segs=4)

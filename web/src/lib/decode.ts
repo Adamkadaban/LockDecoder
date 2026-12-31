@@ -2,7 +2,7 @@
 import catalog from './catalog.json';
 import { CH, CW, PX, XS, Y1, percentile, polyfit1 } from './geometry';
 import { type DpResult, type Seen, TOPS, TOP_PRIOR, dpCoarse, dpSearch, dpTry, setACenter, setNoPlateau } from './dp';
-import { type Candidate, type Row, STAMP_AGREES, looksScores, measureCodes, nameEvidence, rankCodes, rarity, stampedCodes, stampsFor, typeScore } from './rank';
+import { type Candidate, type Row, STAMP_AGREES, looksScores, measureCodes, nameEvidence, rankCodes, rarity, stampedCodes, typeScore } from './rank';
 import { solve } from './ruler';
 import type { StampCandidate } from './stamp';
 
@@ -575,7 +575,7 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
     const draw = ({ c, from }: Chance): Drawing => { prepare(f, e, from.loose, !!c.view.chart); return { line: from.line, ...new Fitter(f, c.view, c.at).describe(c.codes) }; };
     return {
       family: f.id, name: f.name, brand: f.brand, status: f.status, codes: c.codes, p, altCodes: next?.c.codes, altP: next?.p ?? 0,
-      util: mean((r) => r.util), fit: mean((r) => r.codes[0].z - r.codes[0].stamp), stamp: c.stamp, behind, named: nameEvidence(f, stamps.filter((s) => !s.blank)), stamped: behind < STAMP_AGREES && stampsFor(f, stamps).some((s) => s.digits === digitsOf(c.codes)),
+      util: mean((r) => r.util), fit: mean((r) => r.codes[0].z - r.codes[0].stamp), stamp: c.stamp, behind, named: nameEvidence(f, stamps), stamped: behind < STAMP_AGREES && stamps.some((s) => s.digits === digitsOf(c.codes)),
       blur: e.blur, alt: next && 2 * next.p >= p ? draw(next) : undefined, ...draw(first),
     };
   }).sort((a, b) => b.p - a.p);
@@ -584,11 +584,8 @@ export function together(layouts: Reading[][], e: Edges, stamps: StampCandidate[
 /** The types not yet read in each layout that carry a name read on the head, or whose code the digits there may be, or all but one
  * digit of it if no reading so far (`best`) fits them and its edge. */
 export function stampTypes(ids: string[], found: Reading[][], best: Decode[], stamps: StampCandidate[]): string[][] {
-  const fits = best.some((r) => r.stamped);
-  const may = ids.filter((id) => {
-    const f = familyById(id)!, digits = (n: number) => stampsFor(f, stamps).some((s) => s.digits.length === n);
-    return digits(f.pins) || (!fits && digits(f.pins - 1)) || nameEvidence(f, stamps) > 0;
-  });
+  const cuts = new Set(stamps.map((s) => s.digits.length)), fits = best.some((r) => r.stamped);
+  const may = ids.filter((id) => { const f = familyById(id)!; return cuts.has(f.pins) || (!fits && cuts.has(f.pins - 1)) || nameEvidence(f, stamps) > 0; });
   return found.map((l) => may.filter((id) => !l.some((r) => r.family === id)));
 }
 

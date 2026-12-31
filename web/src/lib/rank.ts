@@ -12,16 +12,16 @@ export const WEIGHTS = [-2.611, -0.283, -1.492, -0.315, -0.146, -1.162, -0.647, 
 export const TYPE_WEIGHTS = [0.155, -0.924, 0.311, -1.870, 0.876, 0.812, -0.100];
 /** Steps by which each ruler has the edge above the true code, per maker: the uncut blade, then the ruler network on a key seen from
  * the back and from the front. */
-const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00], NA: [0.00, 0.15, 0.15] };
+const CENTRES: Record<string, [number, number, number]> = { SC: [0.23, 0.21, 0.38], KW: [-0.05, 0.03, -0.12], AM: [-0.03, -0.16, 0.23], BE: [0.21, 0.00, 0.00] };
 /** Share of a step by which deep cuts read shallower than they are, per step of depth. */
 const CONTRAST = -0.025;
-/** How uncommon a type is: 0 everyday, 1 its longer sibling or the key of many apartment mailboxes, 2 the rest, 3 a look-alike of one
- * of those. */
-const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, NA5: 1, LSA5: 3, Y1B: 3, Y2B: 3 };
+/** How uncommon a type is: 0 everyday, 1 its longer sibling, 2 the rest, 3 a look-alike of one of those. */
+const RARE: Record<string, number> = { KW1: 0, SC1: 0, AM5: 0, KW10: 1, SC4: 1, AM: 1, LSA5: 3, Y1B: 3, Y2B: 3 };
 export const rarity = (f: Family): number => RARE[f.id] ?? 2;
 /** No looks rule a type out: copies come with off-brand heads. */
 const LOOKS_FLOOR = 0.02;
-/** The types the network that looks at the head and the blade tells apart, in the order of its output (train/keytype.py). */
+/** The types the network that looks at the head and the blade tells apart, in the order of its output (train/keytype.py).
+ * The last, National's mailbox key, is not in the catalog, so a key that looks like one suits no type. */
 export const LOOKS = ['SC1', 'SC4', 'KW1', 'KW10', 'Y1', 'Y2', 'WR5', 'M1', 'SA', 'AR', 'AM', 'AM5', 'BEST7', 'SA5', 'WR6', 'CR6', 'KW1P', 'LW4', 'LW5', 'NA5'];
 /** Keys that look alike before they are cut. */
 const SAME_BLANK: Record<string, string> = { KW1P: 'KW1', LSA5: 'SA5', Y1B: 'Y1', Y2B: 'Y2' };
@@ -94,13 +94,8 @@ export function stampEvidence(codes: number[], stamps: StampCandidate[]): number
   return best >= STAMP_MIN ? best : 0;
 }
 
-/** How much the makers' names and numbers of blanks read on the head speak for a type (a log). */
+/** How much the makers' names read on the head speak for a type (a log). */
 export const nameEvidence = (f: Family, stamps: StampCandidate[]): number => stamps.reduce((s, c) => s + (c.types?.includes(f.id) ? c.conf : 0), 0);
-
-/** Types whose keys never carry their code, so that digits on the head are some other number. */
-const UNCODED = ['NA5'];
-/** What is read on the head as far as it can concern a type. */
-export const stampsFor = (f: Family, stamps: StampCandidate[]): StampCandidate[] => (UNCODED.includes(f.id) ? stamps.filter((s) => s.types) : stamps);
 
 /** The least a code of a type can score, as the traced edge may not be the key's at all: another key's, a shadow, on a wrong
  * scale. That is the likelier the worse even the best code scores. */
@@ -110,7 +105,7 @@ const edgeFloor = (f: Family, best: number) => best + Math.min(-0.56 * (best + 1
  * as 0. */
 export function stampedCodes(f: Family, stamps: StampCandidate[]): number[][] {
   const depths = (d: string) => f.codes.filter((c) => c % 10 === +d), n = f.pins, whole = new Set<string>();
-  for (const { digits: s } of stampsFor(f, stamps)) {
+  for (const { digits: s } of stamps) {
     if (s.length === n) whole.add(s).add([...s].reverse().join(''));
     else if (s.length === n + 1) whole.add(s.slice(0, n)).add(s.slice(-n));
   }
@@ -351,7 +346,6 @@ export function measureCodes(f: Family, views: { view: View; seen: Seen[] }[], r
 export function rankCodes(f: Family, rows: Row[], stamps: StampCandidate[] = []): Candidate[] {
   // The profile's misfit only lowers a score: codes that have no chance go without.
   let best = -Infinity;
-  stamps = stampsFor(f, stamps);
   const kept: (Candidate & { edge: number })[] = [], out = new Map<string, Candidate>();
   for (const c of rows.slice().sort((p, q) => q.base - p.base)) {
     const stamp = stampEvidence(c.codes, stamps);
