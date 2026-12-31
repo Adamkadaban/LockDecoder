@@ -637,7 +637,7 @@
     <section class="intake" class:dragging>
       <div class="intro">
         <h1>Decode a key from a photo</h1>
-        <p class="fine">Lay a door or padlock key flat and take a photo from straight above.</p>
+        <p class="fine">Only decode your own keys. By adding a photo, you confirm the key is yours.</p>
       </div>
       <div class="action">
         {#if photoLost}
@@ -936,6 +936,7 @@
   .intake { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, 0.75fr); grid-template-areas: 'intro action' 'plate plate';
     gap: 0 4rem; align-items: end; padding-top: clamp(1rem, 4vh, 2.5rem); }
   .intro { grid-area: intro; }
+  .intro .fine { font-size: 1rem; color: var(--ink); text-wrap: balance; }
   .intake h1 { font-size: clamp(2.1rem, 4.6vw, 3.3rem); line-height: 1.04; letter-spacing: -0.03em; font-weight: 620; max-width: 14ch; margin-bottom: 0.65rem; }
   .action { grid-area: action; display: grid; gap: 0.6rem; padding-bottom: 0.15rem; }
   .action .fine { margin: 0.1rem 0 0; text-align: center; max-width: none; }
